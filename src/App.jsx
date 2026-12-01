@@ -3659,7 +3659,7 @@ export default function App() {
       showToast("Incidencia actualizada");
     } else {
       nuevaId = uid(); numero = nextNumeroIncidencia();
-      next = [{ ...data, id: nuevaId, numero, gastos: [] }, ...incidencias];
+      next = [{ ...data, id: nuevaId, numero, gastos: [], creadaPor: data.creadaPor || (currentUser ? { id: currentUser.id || "", nombre: `${currentUser.nombre || ""} ${currentUser.apellidos || ""}`.trim() } : null), creadaTs: data.creadaTs || Date.now() }, ...incidencias];
       showToast("Incidencia dada de alta");
     }
     saveIncidencias(next);
@@ -31671,7 +31671,15 @@ function IncidenciasModulo({ onHacerProyecto = null, onHacerPresupuesto = null, 
   const [q, setQ] = useState("");
   const [estadoIncidencia, setEstadoIncidencia] = useState("");
   const [estadoTrabajo, setEstadoTrabajo] = useState("");
+  const [asignadaA, setAsignadaA] = useState(""); // filtro por responsable («__sin__» = sin asignar)
   const inputIncidenciasRef = useRef(null);
+  // A QUIÉN VA la incidencia: varios responsables (ids) o, si solo hay texto, el que se escribió a mano
+  const asignadosDe = (i) => {
+    const ids = toArray(i.responsablesIds).length ? toArray(i.responsablesIds).filter(Boolean) : (i.responsableActualId ? [i.responsableActualId] : []);
+    const nombres = ids.map((id) => { const u = toArray(usuarios).find((x) => x.id === id); return u ? `${u.nombre || ""} ${u.apellidos || ""}`.trim() : ""; }).filter(Boolean);
+    if (nombres.length) return nombres;
+    return i.responsableActual ? String(i.responsableActual).split(",").map((t) => t.trim()).filter(Boolean) : [];
+  };
 
   const manejarImportarIncidencias = async (file) => {
     if (!file) return;
@@ -31703,12 +31711,13 @@ function IncidenciasModulo({ onHacerProyecto = null, onHacerPresupuesto = null, 
     return incidencias.filter((i) => {
       if (estadoIncidencia && i.estadoIncidencia !== estadoIncidencia) return false;
       if (estadoTrabajo && i.estadoTrabajo !== estadoTrabajo) return false;
+      if (asignadaA) { const a = asignadosDe(i); if (asignadaA === "__sin__" ? a.length > 0 : !a.includes(asignadaA)) return false; }
       if (!q) return true;
       const p = proyecto(i.proyectoId);
       const s = `${i.numero} ${p?.numero || ""} ${p?.nombre || ""} ${clienteNombre(i.proyectoId) || ""} ${i.especificaciones}`.toLowerCase();
       return s.includes(q.toLowerCase());
     });
-  }, [incidencias, q, estadoIncidencia, estadoTrabajo, proyectos, clientes]);
+  }, [incidencias, q, estadoIncidencia, estadoTrabajo, asignadaA, usuarios, proyectos, clientes]);
 
   if (view === "form") {
     const editing = incidencias.find((i) => i.id === editId) || null;
@@ -31808,6 +31817,11 @@ function IncidenciasModulo({ onHacerProyecto = null, onHacerPresupuesto = null, 
           <option value="">Estado de la incidencia</option>
           {ESTADO_INCIDENCIA.map((t) => <option key={t}>{t}</option>)}
         </Select>
+        <Select value={asignadaA} onChange={(e) => setAsignadaA(e.target.value)} className="max-w-[190px]">
+          <option value="">Asignada a (todos)</option>
+          <option value="__sin__">Sin asignar</option>
+          {[...new Set(incidencias.flatMap(asignadosDe))].sort((a, b) => a.localeCompare(b, "es")).map((n) => <option key={n} value={n}>{n}</option>)}
+        </Select>
       </div>
 
       <div className="bg-white rounded-lg border border-slate-200 overflow-x-auto">
@@ -31818,6 +31832,8 @@ function IncidenciasModulo({ onHacerProyecto = null, onHacerPresupuesto = null, 
               <th className="px-4 py-3 font-semibold">Proyecto</th>
               <th className="px-4 py-3 font-semibold">Cliente</th>
               <th className="px-4 py-3 font-semibold">Fecha</th>
+              <th className="px-4 py-3 font-semibold">Creada por</th>
+              <th className="px-4 py-3 font-semibold">Asignada a</th>
               <th className="px-4 py-3 font-semibold">Estado trabajo</th>
               <th className="px-4 py-3 font-semibold">Estado incidencia</th>
               <th className="px-4 py-3"></th>
@@ -31825,7 +31841,7 @@ function IncidenciasModulo({ onHacerProyecto = null, onHacerPresupuesto = null, 
           </thead>
           <tbody>
             {filtered.length === 0 && (
-              <tr><td colSpan={7} className="px-4 py-10 text-center text-slate-400 text-sm">No hay incidencias que coincidan con la búsqueda.</td></tr>
+              <tr><td colSpan={9} className="px-4 py-10 text-center text-slate-400 text-sm">No hay incidencias que coincidan con la búsqueda.</td></tr>
             )}
             {filtered.map((i) => {
               const p = proyecto(i.proyectoId);
@@ -31835,6 +31851,8 @@ function IncidenciasModulo({ onHacerProyecto = null, onHacerPresupuesto = null, 
                   <td className="px-4 py-3 font-medium text-slate-800">{p ? `#${p.numero} — ${p.nombre}` : i.proyectoId ? "Proyecto eliminado" : <span className="text-slate-500 italic">Sin proyecto</span>}</td>
                   <td className="px-4 py-3 text-slate-600">{clienteNombre(i.proyectoId) || i.clienteNombre || "—"}</td>
                   <td className="px-4 py-3 text-slate-500">{fmtDate(i.fecha)}</td>
+                  <td className="px-4 py-3 text-slate-600 whitespace-nowrap">{(i.creadaPor && i.creadaPor.nombre) || "—"}</td>
+                  <td className="px-4 py-3">{(() => { const a = asignadosDe(i); return a.length ? <div className="flex flex-wrap gap-1">{a.map((n) => <span key={n} className="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 whitespace-nowrap">{n}</span>)}</div> : <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-500">Sin asignar</span>; })()}</td>
                   <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
                     <select
                       value={i.estadoTrabajo}
