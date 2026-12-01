@@ -61477,7 +61477,7 @@ function AuxiliaresLinea({ proyectos, uxExpedientes, sinObra, quien = "", admin 
   // POR VIVIENDA: cada perfil se puede repartir en barras vivienda a vivienda (el solape, por defecto). Se recuerda en este ordenador.
   const [porViviendaAux, setPorViviendaAux] = useEstadoLocal("auxPorVivienda", {});
   // SIN IMPRESORA (p. ej. Mosquiteras y postigos): se cortan con un TIC, sin sacar pegatina. Se recuerda por puesto en este ordenador.
-  const [sinImpresora, setSinImpresora] = useEstadoLocal(`auxSinImpresora_${puestoCorte}`, puestoCorte === "mosqpost");
+  const [sinImpresora, setSinImpresora] = useEstadoLocal(`auxSinImpresora_${puestoCorte}`, false);
   // DOS BARRAS A LA VEZ (sierra que corta dos barras apiladas): el solape, por defecto
   const [dobleBarraAux, setDobleBarraAux] = useEstadoLocal("auxDobleBarra", {});
   const [diasAbiertos, setDiasAbiertos] = useEstadoLocal("auxDiasAbiertos", []);
