@@ -31757,6 +31757,7 @@ function IncidenciasModulo({ onHacerProyecto = null, onHacerPresupuesto = null, 
         isAdmin={isAdmin}
         onInlineUpdate={onInlineUpdate}
         usuarios={usuarios}
+        proyectos={proyectos}
         onCambiar={(patch) => onUpsert({ ...incidencia, ...patch }, { quedarse: true })}
       />
     );
@@ -32111,7 +32112,7 @@ function ComentarioFoto({ valor, onGuardar }) {
     </div>
   );
 }
-function IncidenciaDetail({ usuarios = [], onCambiar = null, onHacerProyecto = null, onHacerPresupuesto = null, onFechaGarantia = null, incidencia, proyecto, cliente, pedidos, proveedores, openPedido, onPedirMateriales, onMandarMontadores, onBack, onEdit, onDelete, onInlineUpdate, isAdmin }) {
+function IncidenciaDetail({ proyectos = [], usuarios = [], onCambiar = null, onHacerProyecto = null, onHacerPresupuesto = null, onFechaGarantia = null, incidencia, proyecto, cliente, pedidos, proveedores, openPedido, onPedirMateriales, onMandarMontadores, onBack, onEdit, onDelete, onInlineUpdate, isAdmin }) {
   const [tab, setTab] = useState("datos");
   const gastos = incidencia.gastos || [];
   const totalGastos = gastos.reduce((s, g) => s + (parseFloat(g.importe) || 0), 0);
@@ -32259,6 +32260,23 @@ function IncidenciaDetail({ usuarios = [], onCambiar = null, onHacerProyecto = n
           <Badge className={ESTADO_INCIDENCIA_STYLE[incidencia.estadoIncidencia]}>Incidencia: {incidencia.estadoIncidencia}</Badge>
         </>)}
       </div>
+
+      {onCambiar && (
+        <div className="flex flex-wrap items-center gap-2 mb-4 text-sm">
+          <span className="text-xs font-semibold text-slate-500">Proyecto</span>
+          {proyecto ? <b className="text-slate-800">#{proyecto.numero} — {proyecto.nombre}</b> : <span className="italic text-slate-500">Sin proyecto</span>}
+          <Select value="" onChange={(e) => {
+            const v = e.target.value; if (!v) return;
+            if (v === "__quitar__") { if (window.confirm("¿Quitar esta incidencia de su proyecto?")) onCambiar({ proyectoId: "" }); return; }
+            const pr = toArray(proyectos).find((x) => x.id === v); if (!pr) return;
+            if (window.confirm(`¿${proyecto ? "Cambiar" : "Añadir"} esta incidencia al proyecto #${pr.numero} — ${pr.nombre}?`)) onCambiar({ proyectoId: v });
+          }} className="max-w-xs">
+            <option value="">{proyecto ? "Cambiar de proyecto…" : "➕ Añadir a proyecto…"}</option>
+            {toArray(proyectos).filter((pr) => pr && pr.id !== incidencia.proyectoId).map((pr) => <option key={pr.id} value={pr.id} data-buscar={textoBuscaProyecto(pr)}>#{pr.numero} — {pr.nombre}{clienteDeProyecto(pr) ? ` · ${clienteDeProyecto(pr)}` : ""}</option>)}
+            {proyecto && <option value="__quitar__">✕ Quitar del proyecto</option>}
+          </Select>
+        </div>
+      )}
 
       <div className="flex gap-1 mb-4 border-b border-slate-200">
         {[
