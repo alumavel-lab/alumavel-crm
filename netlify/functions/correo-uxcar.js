@@ -35,7 +35,7 @@ export const handler = async (event) => {
   const { q: A, token } = await auth();
   const get = async (ruta) => (await (await fetch(`${DB}/${ruta}.json${A}`)).json());
   const put = (ruta, v) => fetch(`${DB}/${ruta}.json${A}`, { method: "PUT", body: JSON.stringify(v) });
-  if (await get(`correoUxcar/mensajes/${id}`)) return { statusCode: 200, body: "Ya importado" };
+  if (!b.reintentar && (await get(`correoUxcar/mensajes/${id}`))) return { statusCode: 200, body: "Ya importado" };
 
   const tipoMail = /vidrio/i.test(b.asunto || "") ? "Cristales" : /compacto/i.test(b.asunto || "") ? "Compactos" : "Pedido";
   const hecho = [], pendientes = [];
@@ -55,11 +55,14 @@ export const handler = async (event) => {
   hecho.forEach((h) => { (porPres[h.presupuesto] = porPres[h.presupuesto] || []).push(h.doc); });
   for (const [pres, docs] of Object.entries(porPres)) {
     const k = clave(pres), previo = (await get(`correoUxcar/pedidos/${k}`)) || {};
-    const lista = [...(Array.isArray(previo.docs) ? previo.docs : Object.values(previo.docs || {})), ...docs];
+    const antes = Array.isArray(previo.docs) ? previo.docs : Object.values(previo.docs || {});
+    const lista = [...antes, ...docs.filter((d) => !antes.some((x) => x.mensaje === d.mensaje && x.nombre === d.nombre))]; // sin duplicar al reintentar
     const exps = [...new Set(lista.map((d) => d.expediente).filter(Boolean))];
     await put(`correoUxcar/pedidos/${k}`, { ...previo, presupuesto: pres, expedientes: exps, docs: lista, actualizado: Date.now() });
   }
   if (pendientes.length) await put(`correoUxcar/pendientes/${id}`, { asunto: b.asunto || "", fecha: b.fecha || "", adjuntos: pendientes });
-  await put(`correoUxcar/mensajes/${id}`, { asunto: b.asunto || "", fecha: b.fecha || "", importados: hecho.length, pendientes: pendientes.length });
-  return { statusCode: 200, body: JSON.stringify({ importados: hecho.length, pendientes: pendientes.length }) };
+  // Con archivos sin leer NO se marca el correo como hecho ni se devuelve 200: así el script lo vuelve a intentar.
+  if (pendientes.length) return { statusCode: 422, body: JSON.stringify({ importados: hecho.length, pendientes: pendientes.length, error: pendientes.map((x) => x.error).filter(Boolean)[0] || "sin presupuesto legible" }) };
+  await put(`correoUxcar/mensajes/${id}`, { asunto: b.asunto || "", fecha: b.fecha || "", importados: hecho.length, pendientes: 0 });
+  return { statusCode: 200, body: JSON.stringify({ importados: hecho.length, pendientes: 0 }) };
 };
