@@ -61478,6 +61478,7 @@ function AuxiliaresLinea({ proyectos, uxExpedientes, sinObra, quien = "", admin 
   const [porViviendaAux, setPorViviendaAux] = useEstadoLocal("auxPorVivienda", {});
   // SIN IMPRESORA (p. ej. Mosquiteras y postigos): se cortan con un TIC, sin sacar pegatina. Se recuerda por puesto en este ordenador.
   const [sinImpresora, setSinImpresora] = useEstadoLocal(`auxSinImpresora_${puestoCorte}`, false);
+  const [deshSel, setDeshSel] = useState([]); // obras (ppto) marcadas para «deshacer lo cortado» (solo admin)
   // DOS BARRAS A LA VEZ (sierra que corta dos barras apiladas): el solape, por defecto
   const [dobleBarraAux, setDobleBarraAux] = useEstadoLocal("auxDobleBarra", {});
   const [diasAbiertos, setDiasAbiertos] = useEstadoLocal("auxDiasAbiertos", []);
@@ -62378,11 +62379,20 @@ ${fuera.length ? `<h2 class="av">⚠ No caben en una barra (${fuera.length})</h2
                             <div className="mt-1 space-y-1">
                               {filas.map((x) => (
                                 <div key={x.pp} className={`rounded border px-2 py-1 text-sm ${x.cort === x.total ? "border-emerald-300 bg-white" : "border-amber-300 bg-amber-50"}`}>
-                                  <div className="flex flex-wrap items-center gap-2"><b>Ppto {pptoBonito(x.pp)}</b><span className={`text-xs font-bold ${x.cort === x.total ? "text-emerald-700" : "text-amber-800"}`}>{x.cort === x.total ? `✓ todo cortado (${x.total})` : `✂ ${x.cort} de ${x.total} cortadas · faltan ${x.total - x.cort}`}</span></div>
+                                  <div className="flex flex-wrap items-center gap-2">{admin && x.cort > 0 && <input type="checkbox" checked={deshSel.includes(x.pp)} onChange={() => setDeshSel((v) => (v.includes(x.pp) ? v.filter((y) => y !== x.pp) : [...v, x.pp]))} title="Marcar para deshacer lo cortado de esta obra" className="w-4 h-4 accent-rose-600" />}<b>Ppto {pptoBonito(x.pp)}</b><span className={`text-xs font-bold ${x.cort === x.total ? "text-emerald-700" : "text-amber-800"}`}>{x.cort === x.total ? `✓ todo cortado (${x.total})` : `✂ ${x.cort} de ${x.total} cortadas · faltan ${x.total - x.cort}`}</span></div>
                                   {x.cort > 0 && <div className="text-xs text-emerald-800">Cortadas: {Object.entries(x.porNom).map(([n, c]) => `${n} ×${c}`).join(" · ")}</div>}
                                   {x.cort < x.total && <div className="text-xs text-amber-900">Faltan: {Object.entries(x.faltaNom).map(([n, c]) => `${n} ×${c}`).join(" · ")}</div>}
                                 </div>
                               ))}
+                              {admin && filas.some((x) => deshSel.includes(x.pp)) && (() => {
+                                const marcadas = filas.filter((x) => deshSel.includes(x.pp) && x.cort > 0);
+                                const ids = piezas.filter((p) => marcadas.some((x) => x.pp === String(p.ppto)) && est && est[p.id] && est[p.id].cortada).map((p) => p.id);
+                                return <button type="button" disabled={!ids.length} onClick={async () => {
+                                  if (!window.confirm(`¿Deshacer lo cortado de ${marcadas.length} obra${marcadas.length === 1 ? "" : "s"} (${marcadas.map((x) => `Ppto ${pptoBonito(x.pp)}`).join(", ")})?\n\n${ids.length} piezas vuelven a «Falta por cortar» y se liberan sus huecos de los carros. No hace falta subir nada. Las etiquetas ya impresas habrá que tirarlas.`)) return;
+                                  try { const patch = {}; ids.forEach((id) => { patch[id] = null; }); await fbUpdate(ref(fbDb, "auxiliaresPiezas"), patch); setDeshSel([]); setMsg(`↩ Deshecho el corte de ${ids.length} piezas (${marcadas.length} obras).`); }
+                                  catch (e) { alert("No se pudo deshacer: " + ((e && e.message) || e)); }
+                                }} className="mt-1 text-sm font-bold px-3 py-1.5 rounded-lg bg-rose-600 text-white disabled:opacity-50">↩ Deshacer lo cortado de las {marcadas.length} obra{marcadas.length === 1 ? "" : "s"} marcada{marcadas.length === 1 ? "" : "s"} ({ids.length} piezas)</button>;
+                              })()}
                             </div>
                           </details>
                         );
