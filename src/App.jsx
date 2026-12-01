@@ -4062,6 +4062,7 @@ export default function App() {
       proyectosIds: proyectoId ? [proyectoId] : [], ...(proyectoId ? { importesPorProyecto: { [proyectoId]: t } } : {}),
       total: t, pagos: [], observaciones: observaciones || "", origen: "presupuesto", presupuestoId: pre.id, presupuestoNumero: pre.numero || "",
     };
+    { const fa = facturarADe(pre, presupuestos); if (fa) { nueva.facturarA = fa; if (fa.aOtro) nueva.observaciones = [nueva.observaciones, textoFacturarA(fa)].filter(Boolean).join("\n"); } }
     saveFacturas([nueva, ...facturas]);
     savePresupuestos(presupuestos.map((x) => (x.id === pre.id ? { ...x, proformas: [...toArray(x.proformas), { id: nueva.id, numero: nueva.numero, fecha: nueva.fecha, total: t }] } : x)));
     showToast(`Proforma ${nueva.numero} creada por ${money(t)} — la tienes en Facturas`);
@@ -4079,8 +4080,25 @@ export default function App() {
       observaciones: `Obra entregada${a.numero ? ` · albarán ${a.numero}` : ""}${a.firmaCliente ? ` firmado por ${a.firmaCliente.nombre} el ${new Date(a.firmaCliente.fecha).toLocaleDateString("es-ES")}` : ""}.${proyecto.importeUxcar && toArray(proyecto.importeUxcar.lineas).length ? `\n${toArray(proyecto.importeUxcar.lineas).map((x) => `${x.concepto}: ${x.uds} × ${x.precio.toFixed(2)} € = ${x.importe.toFixed(2)} €`).join("\n")}` : ""}`,
       origen: "entrega",
     };
+    { const fa = facturarADe(proyecto, presupuestos); if (fa) { nueva.facturarA = fa; if (fa.aOtro) nueva.observaciones = [nueva.observaciones, textoFacturarA(fa)].filter(Boolean).join(" "); } }
     saveFacturas([nueva, ...facturas.map((f) => (proformaViva(f) && toArray(f.proyectosIds).includes(proyecto.id) ? { ...f, convertidaFacturaId: nueva.id, convertidaNumero: nueva.numero } : f))]);
     showToast(`Factura ${nueva.numero} emitida por ${money(total)}`);
+  };
+  // Comisión del cliente intermediario (albañil...): se apunta cada pago en el presupuesto. Si se «descuenta de una factura», además
+  // se anota como pago de esa factura (forma «Compensación comisión») y baja lo que el cliente debe.
+  const pagarComision = (presId, { importe, fecha, forma, facturaId, nota }) => {
+    const imp = Math.round((parseFloat(importe) || 0) * 100) / 100;
+    if (imp <= 0) { showToast("El importe de la comisión tiene que ser mayor que 0", "error"); return false; }
+    const pre = presupuestos.find((x) => x.id === presId);
+    if (!pre) return false;
+    const f = fecha || new Date().toISOString().slice(0, 10);
+    const pagoId = uid();
+    savePresupuestos(presupuestos.map((x) => (x.id === presId ? { ...x, comisionPagos: [...toArray(x.comisionPagos), { id: pagoId, fecha: f, importe: imp, forma: forma || "Transferencia", facturaId: forma === "Descuento en factura" ? (facturaId || "") : "", nota: nota || "" }] } : x)));
+    if (forma === "Descuento en factura" && facturaId) {
+      saveFacturas(facturas.map((fa) => (fa.id === facturaId ? { ...fa, pagos: [...(fa.pagos || []), { id: "com-" + pagoId, importe: imp, fecha: f, formaPago: `Compensación comisión (ppto ${pre.numero || ""})` }] } : fa)));
+    }
+    showToast(`Comisión de ${money(imp)} anotada${forma === "Descuento en factura" ? " y descontada de la factura" : ""}`);
+    return true;
   };
   const descartarFacturacion = (proyectoId) => {
     updateProyectoInline(proyectoId, { facturacionDescartada: true });
@@ -7696,6 +7714,7 @@ export default function App() {
             onRemovePago={removePago}
             nextNumero={nextNumeroFactura}
             onEmitirPendiente={emitirFacturaPendiente}
+            onPagarComision={pagarComision}
             onDescartarPendiente={descartarFacturacion}
             onJuntarProformas={juntarProformas}
           />
@@ -33662,7 +33681,86 @@ function JuntarProformas({ facturas, clientes, onJuntar }) {
   );
 }
 
-function PendientesFacturar({ proyectos, facturas, clientes, onEmitir, onDescartar }) {
+// COMISIONES A PAGAR a los clientes intermediarios (p. ej. el albañil que trae la obra): comisión % × importe sin IVA del presupuesto aceptado.
+const comisionDeVenta = (pre) => Math.round((parseFloat(pre && pre.importe) || 0) * (parseFloat(pre && pre.comisionPct) || 0)) / 100;
+const comisionPagadaDe = (pre) => Math.round(toArray(pre && pre.comisionPagos).reduce((t, x) => t + (parseFloat(x.importe) || 0), 0) * 100) / 100;
+function ComisionesPorPagar({ presupuestos, facturas, clientes, onPagar }) {
+  const [abierto, setAbierto] = useEstadoLocal("crm_fac_com_abierto", true);
+  const [form, setForm] = useState(null); // { id, importe, fecha, forma, facturaId, nota }
+  const lista = toArray(presupuestos).filter((x) => x && parseFloat(x.comisionPct) > 0 && parseFloat(x.importe) > 0 && (x.estado === "Aceptado" || x.proyectoCreadoId));
+  const pendientes = lista.map((x) => ({ x, deb: comisionDeVenta(x), pag: comisionPagadaDe(x) })).map((r) => ({ ...r, pend: Math.round((r.deb - r.pag) * 100) / 100 })).filter((r) => r.pend > 0.009);
+  if (!pendientes.length) return null;
+  const total = pendientes.reduce((t, r) => t + r.pend, 0);
+  const facturasDe = (x) => { const c = toArray(clientes).find((k) => String(k.nombre || "").trim().toLowerCase() === String(x.clienteNombre || "").trim().toLowerCase()); return toArray(facturas).filter((f) => c && f.clienteId === c.id && !f.anulada); };
+  return (
+    <div className="mb-6 border-2 border-violet-300 bg-violet-50 rounded-lg p-4">
+      <button type="button" onClick={() => setAbierto(!abierto)} className="w-full text-left">
+        <div className="font-bold text-violet-900 mb-1">{abierto ? "▼" : "▶"} Comisiones por pagar ({pendientes.length}) · {money(total)}</div>
+        <p className="text-xs text-violet-800 mb-2">Comisión de los clientes que traen la obra. Anota cada pago aquí: queda en el presupuesto y, si lo descuentas de una factura suya, baja lo que te debe.</p>
+      </button>
+      {abierto && <div className="space-y-2">
+        {pendientes.map(({ x, deb, pag, pend }) => (
+          <div key={x.id} className="bg-white border border-violet-200 rounded-md p-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex-1 min-w-[220px]">
+                <div className="font-semibold text-slate-800 text-sm">{x.clienteNombre} · ppto {x.numero}{x.referencia ? ` — ${x.referencia}` : ""}</div>
+                <div className="text-xs text-slate-500">Comisión {x.comisionPct} % de {money(x.importe)} = {money(deb)} · Pagado {money(pag)} · <b className="text-slate-800">Falta {money(pend)}</b>{x.comisionNota ? ` · ${x.comisionNota}` : ""}</div>
+              </div>
+              <button type="button" onClick={() => setForm(form && form.id === x.id ? null : { id: x.id, importe: String(pend), fecha: new Date().toISOString().slice(0, 10), forma: "Transferencia", facturaId: "", nota: "" })} className="text-sm font-semibold px-3 py-1.5 rounded-md border border-violet-400 text-violet-800 hover:bg-violet-100">Registrar pago</button>
+            </div>
+            {form && form.id === x.id && (
+              <div className="mt-3 flex flex-wrap items-end gap-2 border-t border-violet-100 pt-3">
+                <label className="text-xs font-semibold text-slate-500">Importe<TextInput type="number" step="0.01" value={form.importe} onChange={(e) => setForm({ ...form, importe: e.target.value })} className="w-28" /></label>
+                <label className="text-xs font-semibold text-slate-500">Fecha<TextInput type="date" value={form.fecha} onChange={(e) => setForm({ ...form, fecha: e.target.value })} /></label>
+                <label className="text-xs font-semibold text-slate-500">Cómo
+                  <Select value={form.forma} onChange={(e) => setForm({ ...form, forma: e.target.value, facturaId: "" })}>
+                    <option>Transferencia</option><option>Efectivo</option><option>Descuento en factura</option>
+                  </Select>
+                </label>
+                {form.forma === "Descuento en factura" && (
+                  <label className="text-xs font-semibold text-slate-500">Factura
+                    <Select value={form.facturaId} onChange={(e) => setForm({ ...form, facturaId: e.target.value })}>
+                      <option value="">Elige la factura...</option>
+                      {facturasDe(x).map((f) => <option key={f.id} value={f.id}>{f.numero} · {money(f.total)}</option>)}
+                    </Select>
+                  </label>
+                )}
+                <label className="text-xs font-semibold text-slate-500">Nota<TextInput value={form.nota} onChange={(e) => setForm({ ...form, nota: e.target.value })} placeholder="Opcional" /></label>
+                <button type="button" onClick={() => { if (form.forma === "Descuento en factura" && !form.facturaId) { alert("Elige de qué factura se descuenta."); return; } if (onPagar(x.id, form)) setForm(null); }} style={{ backgroundColor: "#2E8B57", color: "#ffffff" }} className="text-sm font-semibold px-3 py-2 rounded-md">Anotar pago</button>
+              </div>
+            )}
+            {toArray(x.comisionPagos).length > 0 && <div className="mt-2 text-xs text-slate-500">{toArray(x.comisionPagos).map((c) => `${fmtDate(c.fecha)}: ${money(c.importe)} (${c.forma})`).join(" · ")}</div>}
+          </div>
+        ))}
+      </div>}
+    </div>
+  );
+}
+// A NOMBRE DE QUIÉN SE FACTURA: si en el presupuesto se marcó «la factura va a otra persona» (p. ej. el cliente es un albañil y paga el
+// cliente final), el de facturación lo ve en Pendiente de facturar, en la factura y al crearla. Sirve con un presupuesto, una obra o una factura.
+const facturarADe = (ref, presupuestos = [], proyectos = []) => {
+  if (!ref) return null;
+  const pres = toArray(presupuestos);
+  let pre = null;
+  if (ref.facturaAOtro !== undefined || ref.comisionPct !== undefined) pre = ref; // es el propio presupuesto
+  else if (ref.presupuestoId) pre = pres.find((x) => x && x.id === ref.presupuestoId) || null;
+  if (!pre && ref.facturarA) return ref.facturarA; // factura con los datos ya copiados
+  if (!pre && Array.isArray(ref.proyectosIds)) { for (const pid of ref.proyectosIds) { pre = pres.find((x) => x && (x.proyectoCreadoId === pid || x.proyectoId === pid) && (x.facturaAOtro || parseFloat(x.comisionPct) > 0)) || null; if (pre) break; } }
+  if (!pre && ref.id && !ref.tipo) pre = pres.find((x) => x && (x.proyectoCreadoId === ref.id || (ref.presupuestoNumero && String(x.numero) === String(ref.presupuestoNumero)) || x.proyectoId === ref.id)) || null;
+  if (!pre || !(pre.facturaAOtro || parseFloat(pre.comisionPct) > 0)) return null;
+  return { aOtro: !!pre.facturaAOtro, nombre: pre.factNombre || "", nif: pre.factNif || "", direccion: pre.factDireccion || "", email: pre.factEmail || "", telefono: pre.factTelefono || "", comisionPct: parseFloat(pre.comisionPct) || 0, comisionNota: pre.comisionNota || "", comisionImporte: (parseFloat(pre.importe) || 0) * (parseFloat(pre.comisionPct) || 0) / 100, comisionPagada: toArray(pre.comisionPagos).reduce((t, x) => t + (parseFloat(x.importe) || 0), 0), clienteNombre: pre.clienteNombre || "", presupuesto: pre.numero || "" };
+};
+const textoFacturarA = (d) => d ? [d.aOtro ? `FACTURAR A: ${[d.nombre, d.nif && `NIF ${d.nif}`, d.direccion, d.email, d.telefono].filter(Boolean).join(" · ") || "otra persona (datos sin rellenar en el presupuesto)"}` : "", d.comisionPct > 0 ? `Comisión ${d.comisionPct} % para ${d.clienteNombre || "el cliente"}${d.comisionNota ? ` (${d.comisionNota})` : ""}` : ""].filter(Boolean).join(". ") : "";
+function AvisoFacturarA({ datos, className = "" }) {
+  if (!datos) return null;
+  return (
+    <div className={`rounded-md border-2 border-rose-300 bg-rose-50 px-3 py-2 text-sm text-rose-900 ${className}`}>
+      {datos.aOtro && <div><b>💶 Factura a nombre de: {datos.nombre || "otra persona"}</b>{datos.nif ? ` · NIF ${datos.nif}` : ""}{datos.direccion ? ` · ${datos.direccion}` : ""}{datos.email ? ` · ${datos.email}` : ""}{datos.telefono ? ` · ${datos.telefono}` : ""}<span className="block text-xs text-rose-700">No se factura a {datos.clienteNombre || "el cliente del presupuesto"}: él es el cliente del presupuesto {datos.presupuesto}, pero paga esta otra persona.</span></div>}
+      {datos.comisionPct > 0 && <div className="text-xs mt-0.5"><b>Comisión {datos.comisionPct} %</b> para {datos.clienteNombre || "el cliente"}{datos.comisionImporte > 0 ? ` = ${money(datos.comisionImporte)}${datos.comisionPagada > 0 ? ` (ya pagado ${money(datos.comisionPagada)})` : " (sin pagar todavía)"}` : ""}{datos.comisionNota ? ` · ${datos.comisionNota}` : ""}</div>}
+    </div>
+  );
+}
+function PendientesFacturar({ proyectos, facturas, clientes, presupuestos = [], onEmitir, onDescartar }) {
   const lista0 = pendientesDeFacturar(proyectos, facturas);
   const [importes, setImportes] = useState({});
   const [qPe, setQPe] = useState(""); const [abiertoPe, setAbiertoPe] = useEstadoLocal("crm_fac_pe_abierto", true); const [cliAbPe, setCliAbPe] = useState({});
@@ -33701,6 +33799,7 @@ function PendientesFacturar({ proyectos, facturas, clientes, onEmitir, onDescart
                 <div className="text-xs text-slate-500">{(clienteDe(p) || {}).nombre || "Sin cliente"} · Entregado {a.firmaCliente ? new Date(a.firmaCliente.fecha).toLocaleDateString("es-ES") : fmtDate(p.fechaEntregado) || ""}{a.numero ? ` · Albarán ${a.numero}` : ""}</div>
                 <div className="text-xs text-slate-500 mt-0.5">Presupuesto {money(presu)} · Ya facturado {money(ya)} · <b className="text-slate-800">Falta {money(pend)}</b></div>
                 {!p.clienteId && <div className="text-xs text-rose-600 font-semibold mt-0.5">Esta obra no tiene cliente: ponlo en el proyecto antes de facturar.</div>}
+                <AvisoFacturarA datos={facturarADe(p, presupuestos)} className="mt-1.5" />
               </div>
               <div className="flex items-center gap-2">
                 <TextInput type="number" step="0.01" value={valor} onChange={(e) => setImportes({ ...importes, [p.id]: e.target.value })} className="w-28 text-right" />
@@ -33718,7 +33817,7 @@ function PendientesFacturar({ proyectos, facturas, clientes, onEmitir, onDescart
   );
 }
 
-function FacturasModulo({ prefill = null, onClearPrefill = null, presupuestosTodos = [], facturas, clientes, proyectos, view, setView, editId, setEditId, detailId, setDetailId, onUpsert, onDelete, onAddPago, onRemovePago, nextNumero, isAdmin, onEmitirPendiente, onDescartarPendiente, onJuntarProformas }) {
+function FacturasModulo({ prefill = null, onClearPrefill = null, presupuestosTodos = [], facturas, clientes, proyectos, view, setView, editId, setEditId, detailId, setDetailId, onUpsert, onDelete, onAddPago, onRemovePago, nextNumero, isAdmin, onEmitirPendiente, onDescartarPendiente, onJuntarProformas, onPagarComision }) {
   const [q, setQ] = useState("");
   const [tipo, setTipo] = useState("");
   const [estado, setEstado] = useState("");
@@ -33760,6 +33859,7 @@ function FacturasModulo({ prefill = null, onClearPrefill = null, presupuestosTod
         factura={factura}
         cliente={clientes.find((c) => c.id === factura.clienteId)}
         proyectos={proyectos}
+        presupuestos={presupuestosTodos}
         onBack={() => setView("list")}
         onEdit={() => { setEditId(factura.id); setView("form"); }}
         onDelete={() => onDelete(factura.id)}
@@ -33785,7 +33885,8 @@ function FacturasModulo({ prefill = null, onClearPrefill = null, presupuestosTod
 
       {onJuntarProformas && <JuntarProformas facturas={facturas} clientes={clientes} onJuntar={onJuntarProformas} />}
       <RetencionesFacturas facturas={facturas} clientes={clientes} proyectos={proyectos} onUpsert={onUpsert} />
-      {onEmitirPendiente && <PendientesFacturar proyectos={proyectos} facturas={facturas} clientes={clientes} onEmitir={onEmitirPendiente} onDescartar={onDescartarPendiente} />}
+      {onPagarComision && <ComisionesPorPagar presupuestos={presupuestosTodos} facturas={facturas} clientes={clientes} onPagar={onPagarComision} />}
+      {onEmitirPendiente && <PendientesFacturar proyectos={proyectos} facturas={facturas} clientes={clientes} presupuestos={presupuestosTodos} onEmitir={onEmitirPendiente} onDescartar={onDescartarPendiente} />}
       {clientes.length === 0 && (
         <div className="px-4 py-3 rounded-md bg-amber-50 border border-amber-300 text-amber-800 text-sm font-semibold mb-3">
           ⚠ No puedes crear una factura todavía: primero da de alta al menos un cliente en la pestaña Clientes.
@@ -34155,6 +34256,7 @@ function FacturaForm({ onPrefillUsado = null, initial, clientes, proyectos, next
           <Field label="Tipo"><Select value={tipo} onChange={(e) => setTipo(e.target.value)}>{TIPO_FACTURA.map((t) => <option key={t}>{t}</option>)}</Select></Field>
           <Field label="Fecha"><TextInput type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} /></Field>
         </div>
+        <AvisoFacturarA datos={(() => { for (const pid of proyectosIds) { const d = facturarADe(proyectos.find((x) => x.id === pid), presupuestosTodos); if (d) return d; } return initial ? facturarADe(initial, presupuestosTodos) : null; })()} />
         {(() => { const cl = clientes.find((c) => c.id === clienteId); return cl && (!cl.cif || !(cl.direccionFiscal || cl.direccion)) ? <div className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-300 rounded px-3 py-2">⚠ A este cliente le falta {[!cl.cif ? "el CIF/NIF" : "", !(cl.direccionFiscal || cl.direccion) ? "la dirección" : ""].filter(Boolean).join(" y ")}: en la factura saldrá en blanco. Ponlo en Clientes → Editar.</div> : null; })()}
 
         <div>
@@ -34225,7 +34327,7 @@ function FacturaForm({ onPrefillUsado = null, initial, clientes, proyectos, next
   );
 }
 
-function FacturaDetail({ factura, cliente, proyectos, onBack, onEdit, onDelete, onAddPago, onRemovePago, isAdmin }) {
+function FacturaDetail({ factura, cliente, proyectos, presupuestos = [], onBack, onEdit, onDelete, onAddPago, onRemovePago, isAdmin }) {
   const trabajos = proyectos.filter((p) => (factura.proyectosIds || []).includes(p.id));
   const pagos = factura.pagos || [];
   const totalPagado = pagos.reduce((s, p) => s + (parseFloat(p.importe) || 0), 0);
@@ -34266,6 +34368,7 @@ function FacturaDetail({ factura, cliente, proyectos, onBack, onEdit, onDelete, 
           </div>
           <h1 className="font-display text-2xl font-extrabold text-slate-900 mt-0.5">{cliente?.nombre || "Cliente no encontrado"}</h1>
           <p className="text-sm text-slate-500 mt-1">{cliente?.cif} · {fmtDate(factura.fecha)}</p>
+          <AvisoFacturarA datos={facturarADe(factura, presupuestos)} className="mt-2" />
         </div>
         <div className="flex gap-2 shrink-0">
           <button onClick={() => exportarFacturaDetalleExcel(factura, cliente, trabajos)} className="flex items-center gap-1.5 text-sm font-semibold text-slate-600 border border-slate-300 px-3.5 py-2 rounded-md hover:bg-slate-50"><FileSpreadsheet size={14} /> Exportar a Excel</button>
