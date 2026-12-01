@@ -4666,8 +4666,38 @@ export default function App() {
     const { password, ...resto } = data;
     if (data.id) {
       const actual = usuarios.find((u) => u.id === data.id);
-      saveUsuarios(usuarios.map((u) => (u.id === data.id ? { ...u, ...resto, email: actual ? actual.email : resto.email } : u)));
-      showToast("Usuario actualizado");
+      const emailNuevo = String(resto.email || "").trim().toLowerCase();
+      const emailViejo = String((actual && actual.email) || "").trim().toLowerCase();
+      if (!actual || !emailNuevo || emailNuevo === emailViejo) {
+        saveUsuarios(usuarios.map((u) => (u.id === data.id ? { ...u, ...resto, email: actual ? actual.email : resto.email } : u)));
+        showToast("Usuario actualizado");
+        return true;
+      }
+      // Cambio de correo: el correo es también el de acceso, así que se crea la cuenta de acceso con el correo nuevo
+      // (el mismo usuario del CRM: conserva sus tareas, permisos y datos) y se le manda un correo para poner contraseña.
+      if (currentUser && data.id === currentUser.id) { showToast("Tu propio correo cámbialo desde otro usuario administrador.", "error"); return false; }
+      if (usuarios.some((u) => u.id !== data.id && String(u.email || "").toLowerCase() === emailNuevo)) { showToast("Ya existe un usuario con ese email", "error"); return false; }
+      let nuevoUid = null;
+      try {
+        const pwTemporal = uid() + uid() + "Aa1";
+        const cred = await createUserWithEmailAndPassword(fbAuthAltas, emailNuevo, pwTemporal);
+        nuevoUid = cred.user.uid;
+        await signOut(fbAuthAltas).catch(() => {});
+      } catch (err) {
+        if (err && err.code === "auth/email-already-in-use") {
+          const snap = await fbGet(ref(fbDb, `authCuentas/${emailKey(emailNuevo)}`)).catch(() => null);
+          if (snap && snap.exists()) nuevoUid = snap.val();
+          else { showToast("Ese email ya tiene una cuenta de acceso creada por otra vía. Usa otro email.", "error"); return false; }
+        } else { showToast(traducirErrorAuth(err), "error"); return false; }
+      }
+      try {
+        await fbSet(ref(fbDb, `equipo/${nuevoUid}`), true);
+        await fbSet(ref(fbDb, `authCuentas/${emailKey(emailNuevo)}`), nuevoUid);
+        if (actual.authUid && actual.authUid !== nuevoUid) await fbSet(ref(fbDb, `equipo/${actual.authUid}`), null).catch(() => {});
+      } catch (e) { showToast("No se pudo guardar el permiso de acceso: " + e.message, "error"); return false; }
+      saveUsuarios(usuarios.map((u) => (u.id === data.id ? { ...u, ...resto, email: emailNuevo, authUid: nuevoUid } : u)));
+      sendPasswordResetEmail(fbAuth, emailNuevo).catch(() => {});
+      showToast(`Correo cambiado a ${emailNuevo}. Le ha llegado un correo para poner su contraseña.`);
       return true;
     }
     const email = (data.email || "").trim().toLowerCase();
@@ -65926,13 +65956,13 @@ function UsuarioForm({ initial, onCancel, onSave, onEnviarCambioPassword, usuari
           <Field label="Apellidos"><TextInput value={f.apellidos} onChange={set("apellidos")} /></Field>
         </div>
         <div className="grid grid-cols-2 gap-4">
-          <Field label="Email" required><TextInput type="email" value={f.email} onChange={set("email")} required disabled={!!initial} /></Field>
+          <Field label="Email" required><TextInput type="email" value={f.email} onChange={set("email")} required />{initial && String(f.email || "").trim().toLowerCase() !== String(initial.email || "").trim().toLowerCase() && <p className="text-xs text-amber-700 mt-1">Es también el correo de acceso: al guardar se cambia y se le envía un correo para que ponga su contraseña. Mientras no lo haga, no podrá entrar.</p>}</Field>
           <Field label="Teléfono"><TextInput value={f.telefono} onChange={set("telefono")} /></Field>
         </div>
         <div className="grid grid-cols-2 gap-4">
           {initial ? (
             <Field label="Contraseña">
-              <button type="button" onClick={() => onEnviarCambioPassword && onEnviarCambioPassword(f.email)} className="w-full text-sm font-semibold px-3 py-2 rounded-md border border-slate-300 text-slate-700 hover:bg-slate-50">Enviarle un correo para cambiarla</button>
+              <button type="button" onClick={() => onEnviarCambioPassword && onEnviarCambioPassword(initial.email)} className="w-full text-sm font-semibold px-3 py-2 rounded-md border border-slate-300 text-slate-700 hover:bg-slate-50">Enviarle un correo para cambiarla</button>
             </Field>
           ) : (
             <Field label="Contraseña (mín. 6 caracteres)" required><TextInput type="password" value={f.password} onChange={set("password")} required /></Field>
