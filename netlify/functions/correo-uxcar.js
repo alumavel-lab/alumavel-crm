@@ -15,10 +15,10 @@ async function auth() {
   if (email && password) {
     const r = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${WEB_API_KEY}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password, returnSecureToken: true }) });
     const d = await r.json().catch(() => ({}));
-    if (r.ok && d.idToken) return `?auth=${encodeURIComponent(d.idToken)}`;
+    if (r.ok && d.idToken) return { q: `?auth=${encodeURIComponent(d.idToken)}`, token: d.idToken };
   }
   const s = (process.env.FIREBASE_DB_SECRET || "").trim();
-  return s ? `?auth=${encodeURIComponent(s)}` : "";
+  return { q: s ? `?auth=${encodeURIComponent(s)}` : "", token: "" };
 }
 const clave = (p) => String(p).replace(/\./g, "").replace(/-/g, "_");
 
@@ -31,7 +31,8 @@ export const handler = async (event) => {
   if (!String(b.remitente || "").toLowerCase().includes(REMITENTE_OK)) return { statusCode: 200, body: "Remitente ignorado" };
   const id = String(b.messageId || "").replace(/[^\w-]/g, "");
   if (!id) return { statusCode: 400, body: "Falta messageId" };
-  const A = await auth();
+  // el token del usuario robot sirve también para Storage (no es público: sin él la subida falla y todo queda «pendiente»)
+  const { q: A, token } = await auth();
   const get = async (ruta) => (await (await fetch(`${DB}/${ruta}.json${A}`)).json());
   const put = (ruta, v) => fetch(`${DB}/${ruta}.json${A}`, { method: "PUT", body: JSON.stringify(v) });
   if (await get(`correoUxcar/mensajes/${id}`)) return { statusCode: 200, body: "Ya importado" };
@@ -43,7 +44,7 @@ export const handler = async (event) => {
       const buf = Buffer.from(a.base64, "base64");
       const { presupuesto, expediente } = claves(await textoDe(a.nombre, buf), a.nombre);
       const ruta = `correoUxcar/${id}/${Date.now()}-${String(a.nombre).replace(/[^\w.\- ]/g, "_")}`;
-      const up = await fetch(`https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o?uploadType=media&name=${encodeURIComponent(ruta)}`, { method: "POST", headers: { "Content-Type": a.mime || "application/octet-stream" }, body: buf });
+      const up = await fetch(`https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o?uploadType=media&name=${encodeURIComponent(ruta)}`, { method: "POST", headers: { "Content-Type": a.mime || "application/octet-stream", ...(token ? { Authorization: `Firebase ${token}` } : {}) }, body: buf });
       if (!up.ok) throw new Error("subida " + up.status);
       const url = `https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o/${encodeURIComponent(ruta)}?alt=media`;
       const doc = { nombre: a.nombre, url, tipo: tipoMail, expediente, mensaje: id, fecha: String(b.fecha || "").slice(0, 10) };
