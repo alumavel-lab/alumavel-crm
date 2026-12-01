@@ -50,6 +50,13 @@ export const handler = async (event) => {
       if (presupuesto) hecho.push({ presupuesto, doc }); else pendientes.push(doc);
     } catch (e) { pendientes.push({ nombre: a.nombre, error: String(e.message || e) }); }
   }
+  // Archivos sin presupuesto (p. ej. «EXPEDIENTE 790 aclaracion.pdf»): se unen al presupuesto de los otros
+  // archivos del mismo correo que tengan el mismo expediente.
+  for (let i = pendientes.length - 1; i >= 0; i--) {
+    const d = pendientes[i];
+    const hermano = d.url && d.expediente && hecho.find((h) => h.doc.expediente === d.expediente);
+    if (hermano) { hecho.push({ presupuesto: hermano.presupuesto, doc: d }); pendientes.splice(i, 1); }
+  }
   const porPres = {};
   hecho.forEach((h) => { (porPres[h.presupuesto] = porPres[h.presupuesto] || []).push(h.doc); });
   for (const [pres, docs] of Object.entries(porPres)) {
