@@ -8795,12 +8795,12 @@ function ClienteForm({ initial, clientes, onCancel, onSave, prefill, onClearPref
     initial || (prefill ? {
       id: null, nombre: prefill.nombre || "", codigo: "", tipo: prefill.tipo || "Cliente", cif: "", direccion: "", direccionFiscal: "",
       provincia: "", provinciaManual: "", pueblo: "", cp: prefill.cp || "", email: prefill.email || "", movil: prefill.movil || "", observaciones: "",
-      primerPago: false, formaPago: "Contado", limiteCredito: "", tipoTarifa: "",
+      primerPago: false, formaPago: "Contado", limiteCredito: "", tipoTarifa: "", ivaPct: "21",
       portalActivo: false, portalPassword: "", leadOrigenId: prefill.leadOrigenId || null,
     } : {
       id: null, nombre: "", codigo: "", tipo: "Cliente", cif: "", direccion: "", direccionFiscal: "",
       provincia: "", provinciaManual: "", pueblo: "", cp: "", email: "", movil: "", observaciones: "",
-      primerPago: false, formaPago: "Contado", limiteCredito: "", tipoTarifa: "",
+      primerPago: false, formaPago: "Contado", limiteCredito: "", tipoTarifa: "", ivaPct: "21",
       portalActivo: false, portalPassword: "",
     })
   );
@@ -8927,6 +8927,14 @@ function ClienteForm({ initial, clientes, onCancel, onSave, prefill, onClearPref
           </Field>
         </div>
         <div className="grid grid-cols-2 gap-4 items-end">
+          <Field label="IVA a repercutirle">
+            <Select value={String(f.ivaPct ?? "21")} onChange={set("ivaPct")}>
+              <option value="21">IVA 21 %</option>
+              <option value="10">IVA 10 %</option>
+              <option value="0">IVA 0 % (sin IVA)</option>
+            </Select>
+            <p className="text-xs text-slate-400 mt-1">Se pone solo en sus presupuestos nuevos (se puede cambiar en cada uno).</p>
+          </Field>
           <Field label="Forma de pago">
             <Select value={f.formaPago} onChange={set("formaPago")}>
               {FORMA_PAGO.map((t) => <option key={t}>{t}</option>)}
@@ -40756,6 +40764,21 @@ function PresupuestoForm({ initial, clientes, presupuestosExistentes, nextNumero
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [f.clienteNombre, clientes]);
 
+  // Presupuesto NUEVO: al elegir el cliente se pone el IVA que se le repercute (21, 10 o 0). Una vez por cliente: no pisa lo que cambies a mano.
+  const ivaClienteAplicado = useRef("");
+  useEffect(() => {
+    if (initial) return;
+    const nombre = String(f.clienteNombre || "").trim().toLowerCase();
+    if (!nombre || ivaClienteAplicado.current === nombre) return;
+    const c = (clientes || []).find((x) => String(x.nombre || "").trim().toLowerCase() === nombre);
+    if (!c) return;
+    ivaClienteAplicado.current = nombre;
+    const iva = parseFloat(c.ivaPct);
+    if (isNaN(iva)) return;
+    setF((prev) => ({ ...prev, masIva: iva > 0, ivaPct: iva > 0 ? iva : (prev.ivaPct || 21) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [f.clienteNombre, clientes]);
+
   const crearClienteAhora = () => {
     if (!limiteCreditoRapido || parseFloat(limiteCreditoRapido) <= 0) {
       setErrorClienteRapido("Pon un límite de crédito mayor que 0 para poder darlo de alta.");
@@ -40802,7 +40825,8 @@ function PresupuestoForm({ initial, clientes, presupuestosExistentes, nextNumero
     if (f.estado === "Aceptado" || f.estado === "Rechazado") {
       extra.proximaLlamadaFecha = "";
     }
-    onSave({ ...f, ...extra, importe: parseFloat(f.importe) || 0 });
+    const { _factAbierta, ...fLimpio } = f;
+    onSave({ ...fLimpio, ...extra, importe: parseFloat(f.importe) || 0 });
   };
 
   return (
@@ -40954,6 +40978,39 @@ function PresupuestoForm({ initial, clientes, presupuestosExistentes, nextNumero
             </Select>
             <p className="text-xs text-slate-400 mt-1">Si la obra tiene marcado "Contrato ya firmado con constructora", este presupuesto se manda a firmar al responsable interno, no al cliente.</p>
           </Field>
+        </div>
+
+        <div className="border border-slate-200 rounded-lg">
+          <button type="button" onClick={() => setF((prev) => ({ ...prev, _factAbierta: !prev._factAbierta }))} className="w-full flex items-center gap-2 px-4 py-2.5 text-sm font-bold text-slate-700 text-left">
+            💶 Facturación y comisión
+            {(f.facturaAOtro || parseFloat(f.comisionPct) > 0) && <span className="text-xs font-semibold text-[#2E8B57]">{f.facturaAOtro ? `· factura a ${f.factNombre || "otra persona"}` : ""} {parseFloat(f.comisionPct) > 0 ? `· comisión ${f.comisionPct} %` : ""}</span>}
+            <span className="ml-auto text-xs font-semibold text-slate-500">{f._factAbierta || f.facturaAOtro || parseFloat(f.comisionPct) > 0 ? "▲" : "▼"}</span>
+          </button>
+          {(f._factAbierta || f.facturaAOtro || parseFloat(f.comisionPct) > 0) && (
+            <div className="px-4 pb-4 space-y-4 border-t border-slate-100 pt-3">
+              <div>
+                <label className="flex items-center gap-2 text-sm font-semibold text-slate-700"><input type="checkbox" checked={!!f.facturaAOtro} onChange={set("facturaAOtro")} /> La factura va a otra persona (p. ej. el cliente es el albañil y paga el cliente final)</label>
+                {f.facturaAOtro && (
+                  <div className="grid grid-cols-2 gap-3 mt-3">
+                    <Field label="Nombre / razón social"><TextInput value={f.factNombre || ""} onChange={set("factNombre")} /></Field>
+                    <Field label="NIF / CIF"><TextInput value={f.factNif || ""} onChange={set("factNif")} /></Field>
+                    <Field label="Dirección de facturación"><TextInput value={f.factDireccion || ""} onChange={set("factDireccion")} /></Field>
+                    <Field label="Email"><TextInput type="email" value={f.factEmail || ""} onChange={set("factEmail")} /></Field>
+                    <Field label="Teléfono"><TextInput value={f.factTelefono || ""} onChange={set("factTelefono")} /></Field>
+                  </div>
+                )}
+              </div>
+              <div>
+                <div className="text-xs font-semibold uppercase text-slate-500 mb-1">Comisión para {f.clienteNombre || "el cliente"}</div>
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <TextInput type="number" step="0.1" value={f.comisionPct || ""} onChange={set("comisionPct")} placeholder="0" />
+                  <span className="font-semibold text-slate-600">% sobre el importe sin IVA</span>
+                  {parseFloat(f.comisionPct) > 0 && parseFloat(f.importe) > 0 && <span className="text-[#2E8B57] font-semibold">= {money(Math.round(parseFloat(f.importe) * parseFloat(f.comisionPct)) / 100)}</span>}
+                </div>
+                <TextInput value={f.comisionNota || ""} onChange={set("comisionNota")} placeholder="Nota (opcional): cuándo se paga, a quién, cómo..." />
+              </div>
+            </div>
+          )}
         </div>
 
         <Field label="Referencia (nombre corto de la obra: es el nombre que tendrá el proyecto)">
@@ -41777,6 +41834,8 @@ function PresupuestoDetail({ ingresosPresu = [], puedeEliminar, onRecrearProyect
           <InfoRow icon={<Phone size={14} />} label="Teléfono" value={presupuesto.telefono || "—"} />
           <InfoRow icon={<Mail size={14} />} label="Email" value={presupuesto.email || "—"} />
           <InfoRow icon={<MapPin size={14} />} label="Zona" value={presupuesto.zona || "—"} />
+          {presupuesto.facturaAOtro ? <InfoRow icon={<Euro size={14} />} label="💶 Se factura a" value={[presupuesto.factNombre, presupuesto.factNif, presupuesto.factDireccion, presupuesto.factEmail, presupuesto.factTelefono].filter(Boolean).join(" · ") || "Otra persona (sin datos todavía)"} /> : null}
+          {parseFloat(presupuesto.comisionPct) > 0 ? <InfoRow icon={<Euro size={14} />} label={`Comisión (${presupuesto.clienteNombre || "cliente"})`} value={`${presupuesto.comisionPct} %${parseFloat(presupuesto.importe) > 0 ? ` = ${money(Math.round(parseFloat(presupuesto.importe) * parseFloat(presupuesto.comisionPct)) / 100)}` : ""}${presupuesto.comisionNota ? ` · ${presupuesto.comisionNota}` : ""}`} /> : null}
           {presupuesto.ubicacionMaps ? <InfoRow icon={<MapPin size={14} />} label="📍 Ubicación" value={<a href={urlMapsDe(presupuesto.ubicacionMaps)} target="_blank" rel="noreferrer" className="text-sky-700 underline font-semibold">Ver en Google Maps</a>} /> : null}
           {presupuesto.referencia ? <InfoRow icon={<FileText size={14} />} label="Referencia" value={presupuesto.referencia} /> : null}
           <InfoRow icon={<FileText size={14} />} label="Descripción / Obra" value={presupuesto.descripcion || "—"} />
