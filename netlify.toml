@@ -32,9 +32,3 @@
   # (el viernes, para el lunes). Se lanza a las 5 y a las 6 UTC y la propia función
   # solo envía cuando en España son las 7, así vale en verano y en invierno.
   schedule = "0 5,6 * * 1-5"
-
-# Las funciones que leen PDF (correo-uxcar) necesitan pdfjs-dist sin empaquetar: si Netlify lo mezcla en un solo
-# archivo, no encuentra su «worker» y no puede leer ningún PDF.
-[functions]
-  external_node_modules = ["pdfjs-dist"]
-  included_files = ["node_modules/pdfjs-dist/legacy/build/**", "node_modules/pdfjs-dist/standard_fonts/**"]
