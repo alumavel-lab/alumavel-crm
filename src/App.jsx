@@ -32096,7 +32096,7 @@ function IncidenciaDetail({ onHacerProyecto = null, onHacerPresupuesto = null, o
   const gastos = incidencia.gastos || [];
   const totalGastos = gastos.reduce((s, g) => s + (parseFloat(g.importe) || 0), 0);
   const checklistIncidencia = normalizarChecklist(proyecto?.checklistMateriales);
-  const checklistIncompleto = checklistIncidencia.some((c) => !c.estado);
+  const checklistIncompleto = EXIGIR_QUE_LLEVA_OBRA && checklistIncidencia.some((c) => !c.estado); // igual que en Pedidos: hoy no se exige, así que una incidencia (cristal roto) puede pedir material directamente
   const [gForm, setGForm] = useState({ proveedor: "", producto: "", importe: "", facturaAsociada: "", estadoFactura: "Pendiente" });
   const archivos = incidencia.archivos || [];
   const [subiendoArchivo, setSubiendoArchivo] = useState(false);
