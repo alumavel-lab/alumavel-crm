@@ -32,3 +32,7 @@
   # (el viernes, para el lunes). Se lanza a las 5 y a las 6 UTC y la propia función
   # solo envía cuando en España son las 7, así vale en verano y en invierno.
   schedule = "0 5,6 * * 1-5"
+
+# correo-uxcar lee PDF con unpdf (solo ESM): hay que empaquetarlo con esbuild para que quede dentro de la función.
+[functions]
+  node_bundler = "esbuild"
