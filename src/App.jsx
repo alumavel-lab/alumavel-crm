@@ -2281,6 +2281,7 @@ export default function App() {
       asignadoPor: currentUser?.id || null,
       asignadoPorNombre: currentUser ? `${currentUser.nombre} ${currentUser.apellidos || ""}`.trim() : "",
       requiereConfirmacion: !!data.requiereConfirmacion,
+      ...(data.urgente ? { urgente: true } : {}),
       fechaLimite: data.fechaLimite || fechaLimitePorDefecto(),
       salaId: data.salaId || null,
       salaNombre: data.salaNombre || "",
@@ -2291,6 +2292,21 @@ export default function App() {
     };
     saveTareas([nueva, ...tareas]);
     showToast("Tarea creada");
+    // Tarea urgente asignada a otra persona: además del aviso dentro del CRM, le llega un email
+    if (nueva.urgente && nueva.asignadoA && nueva.asignadoA !== currentUser?.id) {
+      const dest = toArray(usuarios).find((u) => u && u.id === nueva.asignadoA);
+      if (dest && dest.email) {
+        fetch("/.netlify/functions/enviar-email", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            destinatario: dest.email,
+            asunto: `🚨 Tarea urgente: ${nueva.titulo}`,
+            cuerpo: `Hola ${dest.nombre || ""},\n\n${nueva.asignadoPorNombre || "Alguien del equipo"} te ha asignado una tarea URGENTE en el CRM:\n\n${nueva.titulo}\n${nueva.descripcion ? `\n${nueva.descripcion}\n` : ""}\nFecha límite: ${nueva.fechaLimite}\n\nEntra en el CRM > Tareas para verla.`,
+            replyTo: currentUser?.email || "",
+          }),
+        }).catch(() => { /* el aviso dentro del CRM le llegará igualmente */ });
+      }
+    }
   };
 
   const marcarTareaHecha = (id) => {
@@ -6270,6 +6286,20 @@ export default function App() {
       return n;
     })]);
   }, [cfgTareasAuto, presupuestos, pedidos, tareas, loading, currentUser?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [tareasVistasTs, setTareasVistasTs] = useState(0); // hasta cuándo ha visto cada persona sus tareas nuevas (se guarda en este navegador)
+  useEffect(() => {
+    if (!currentUser) return;
+    const k = `tareasVistas_${currentUser.id}`;
+    let v = 0;
+    try { v = Number(localStorage.getItem(k)) || 0; if (!v) { v = Date.now(); localStorage.setItem(k, String(v)); } } catch (e) { v = Date.now(); }
+    setTareasVistasTs(v);
+  }, [currentUser && currentUser.id]);
+  const marcarTareasVistas = () => {
+    const ahora = Date.now();
+    try { if (currentUser) localStorage.setItem(`tareasVistas_${currentUser.id}`, String(ahora)); } catch (e) { /* nada */ }
+    setTareasVistasTs(ahora);
+  };
+  useEffect(() => { if (modulo === "tareas" && currentUser) marcarTareasVistas(); }, [modulo, tareas.length]);
   const [nuevaTareaAbierta, setNuevaTareaAbierta] = useState(false); // «+ Nueva tarea» directa (barra lateral y módulo Tareas)
   const misTareasPendientes = tareas.filter((t) =>
     (t.asignadoA === currentUser?.id && t.estado === "Pendiente") ||
@@ -6881,6 +6911,22 @@ export default function App() {
               Tienes {incidenciasAbiertas.length} incidencia{incidenciasAbiertas.length === 1 ? "" : "s"} sin resolver
               {incidenciasAntiguas.length > 0 && ` — ${incidenciasAntiguas.length} lleva${incidenciasAntiguas.length === 1 ? "" : "n"} más de 7 días abierta${incidenciasAntiguas.length === 1 ? "" : "s"}`}
               . Toca para verlas →
+            </button>
+          );
+        })()}
+        {(() => {
+          // TAREAS NUEVAS: las que otra persona te ha asignado desde la última vez que miraste Tareas (las urgentes, en rojo)
+          if (!currentUser || modulo === "tareas" || !tieneAcceso("tareas") || !tareasVistasTs) return null;
+          const nuevas = tareas.filter((t) => t.asignadoA === currentUser.id && t.estado === "Pendiente" && !t.automatica && t.asignadoPor && t.asignadoPor !== currentUser.id && (t.fechaCreacion || 0) > tareasVistasTs);
+          if (!nuevas.length) return null;
+          const urg = nuevas.filter((t) => t.urgente).length;
+          return (
+            <button
+              onClick={() => { tareasFiltroInicial.actual = null; marcarTareasVistas(); setModulo("tareas"); }}
+              className={`w-full flex items-center gap-2 px-6 py-2.5 text-sm font-semibold text-left transition ${urg ? "bg-rose-100 text-rose-800 hover:bg-rose-200" : "bg-emerald-100 text-emerald-800 hover:bg-emerald-200"}`}
+            >
+              <ClipboardList size={15} />
+              {urg > 0 ? "🚨 " : ""}Tienes {nuevas.length} tarea{nuevas.length === 1 ? "" : "s"} nueva{nuevas.length === 1 ? "" : "s"}{urg > 0 ? ` (${urg} urgente${urg === 1 ? "" : "s"})` : ""}: {nuevas.slice(0, 2).map((t) => t.titulo).join(" · ")}{nuevas.length > 2 ? "…" : ""}. Toca para verlas →
             </button>
           );
         })()}
@@ -31423,6 +31469,7 @@ function CrearTareaModal({ mensaje, usuarios, currentUser, salaId, salaNombre, o
   const [descripcion, setDescripcion] = useState(mensaje ? String(mensaje.texto || "") : "");
   const [fechaLimite, setFechaLimite] = useState("");
   const [requiereConfirmacion, setRequiereConfirmacion] = useState(true);
+  const [urgente, setUrgente] = useState(false);
   const [error, setError] = useState("");
 
   const candidatos = puedeAOtros
@@ -31440,6 +31487,7 @@ function CrearTareaModal({ mensaje, usuarios, currentUser, salaId, salaNombre, o
       asignadoA,
       asignadoANombre: usuario ? `${usuario.nombre} ${usuario.apellidos || ""}`.trim() : "",
       requiereConfirmacion,
+      urgente,
       fechaLimite,
       salaId: salaId || null,
       salaNombre: salaNombre || "",
@@ -31467,6 +31515,10 @@ function CrearTareaModal({ mensaje, usuarios, currentUser, salaId, salaNombre, o
           <Field label="Fecha límite" required>
             <TextInput type="date" value={fechaLimite} onChange={(e) => setFechaLimite(e.target.value)} />
           </Field>
+          <label className="flex items-center gap-2 text-sm font-semibold text-rose-700">
+            <input type="checkbox" checked={urgente} onChange={(e) => setUrgente(e.target.checked)} />
+            🚨 Urgente (le llega también un email a la persona)
+          </label>
           <label className="flex items-center gap-2 text-sm text-slate-600">
             <input type="checkbox" checked={requiereConfirmacion} onChange={(e) => setRequiereConfirmacion(e.target.checked)} />
             Pedir confirmación cuando la marque como hecha (si no, se da por completada directamente)
