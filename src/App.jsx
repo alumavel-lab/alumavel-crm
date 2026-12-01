@@ -956,6 +956,7 @@ export default function App() {
   // Si quien entra es un CLIENTE con acceso al portal, aquí va su ficha (y solo ve sus trabajos, facturas e incidencias)
   const [portalCliente, setPortalCliente] = useState(null);
   const [uxExpedientes, setUxExpedientes] = useState([]);
+  const [correoUxPedidos, setCorreoUxPedidos] = useState(null); // pedidos de Uxcar llegados por Gmail (correoUxcar/pedidos)
   const [uxCargado, setUxCargado] = useState(false); // ya han llegado los datos del portal (para no dar por «sueltos» proyectos mientras carga)
   const [uxConfig, setUxConfig] = useState({});
   const [uxPedidos, setUxPedidos] = useState([]);
@@ -5058,8 +5059,66 @@ export default function App() {
       const v = snap.val() || {};
       setUxPortalUsuarios(Object.entries(v).map(([k, u]) => ({ ...u, uid: k })));
     }, () => {});
-    return () => { off1(); off2(); };
+    const off3 = onValue(ref(fbDb, "correoUxcar/pedidos"), (snap) => setCorreoUxPedidos(snap.val() || {}), () => {});
+    return () => { off1(); off2(); off3(); };
   }, [currentUser?.id]);
+
+  // Pedidos de Uxcar que llegan por Gmail (los deja la función «correo-uxcar»): cada presupuesto crea su proyecto en
+  // Proyectos / Obras (cliente Uxcar) con ✉️ delante y todos sus archivos dentro; si el proyecto ya existe (p. ej. lo creó
+  // el portal), solo se le añaden los archivos que falten. Se une por número de presupuesto-versión.
+  const correoUxCreandoRef = useRef(false);
+  useEffect(() => {
+    if (!currentUser || loading || !correoUxPedidos || correoUxCreandoRef.current) return;
+    const entradas = Object.entries(correoUxPedidos).filter(([, e]) => e && e.presupuesto);
+    if (entradas.length === 0) return;
+    correoUxCreandoRef.current = true;
+    (async () => {
+      try {
+        const snapP = await fbGet(ref(fbDb, "proyectos")).catch(() => null);
+        if (!snapP) return;
+        const frescos = toArray(snapP.val());
+        const normPV = (t) => String(t || "").replace(/[\s.]/g, "").toLowerCase();
+        let cliente = clientes.find((c) => /uxcar/i.test(c.nombre || ""));
+        let clientesNuevos = null;
+        if (!cliente) { cliente = { id: uid(), nombre: "Uxcar", email: "", telefono: "", notas: "Cliente creado automáticamente (pedidos por Gmail)" }; clientesNuevos = [cliente, ...clientes]; }
+        let numero = Math.max(parseInt(nextNumeroProyecto(), 10) || 1, ...frescos.map((p) => (parseInt(p && p.numero, 10) || 0) + 1));
+        const nuevos = [], anadir = new Map(); // anadir: id de proyecto → documentos nuevos
+        for (const [k, e] of entradas) {
+          const docs = toArray(e.docs).filter((d) => d && d.url);
+          const pv = normPV(e.presupuesto);
+          const existente = frescos.find((p) => p && p.estadoTrabajo !== "Cancelado" && (p.id === e.proyectoId || [p.presupuestoNumero, ...(String(p.nombre || "").match(/\d[\d.]*\s*-\s*\d+/g) || [])].some((t) => normPV(t) === pv)));
+          if (existente) {
+            const tiene = new Set(toArray(existente.documentos).map((d) => d && d.url));
+            const faltan = docs.filter((d) => !tiene.has(d.url));
+            if (faltan.length) anadir.set(existente.id, faltan);
+            if (!e.proyectoId) fbUpdate(ref(fbDb, `correoUxcar/pedidos/${k}`), { proyectoId: existente.id }).catch(() => {});
+            continue;
+          }
+          const candado = await runTransaction(ref(fbDb, `correoUxcar/pedidos/${k}/candado`), (a) => (a && Date.now() - a < 10 * 60 * 1000 ? undefined : Date.now())).catch(() => null);
+          if (!candado || !candado.committed) continue;
+          const nuevoId = uid();
+          const exps = toArray(e.expedientes).filter(Boolean);
+          const hoy = new Date().toISOString().slice(0, 10);
+          nuevos.push({
+            id: nuevoId, numero: String(numero++), nombre: `✉️ Uxcar · ${e.presupuesto}${exps.length ? " · EXP " + exps.join(", ") : ""}`, presupuestoNumero: e.presupuesto,
+            clienteId: cliente.id, tipoVenta: "Venta", especificaciones: `Pedido de Uxcar recibido por Gmail (${docs.map((d) => d.tipo).filter((v, i, a) => a.indexOf(v) === i).join(" + ") || "pedido"}).`,
+            estadoPresupuesto: "Presupuesto aceptado", presupuestoFirmado: false, condicionesCumplidas: false, importePresupuesto: 0,
+            estadoTrabajo: "Pendiente de aceptación", fechaAceptado: hoy, ubicacion: "", fechaSolicitud: hoy, fechaEntregaPrevista: "", fechaEntregado: "",
+            provinciaReparto: "", ciudadRepartoManual: "", fechaReparto: "", llevaInstalacion: false, diasPlazoMateriales: 0, fechaFabricacion: "", fechaMontaje: "",
+            gastos: [], registroHorario: [], checklistMateriales: checklistMaterialesPorDefecto(),
+            origen: "correoUxcar", estadoLogistica: "Recogida en fábrica",
+            documentos: docs.map((d) => ({ id: uid(), nombre: `${d.tipo} — ${d.nombre}`, tipo: d.tipo, url: d.url, subidoEn: Date.now(), deCorreo: true })),
+          });
+          fbUpdate(ref(fbDb, `correoUxcar/pedidos/${k}`), { proyectoId: nuevoId }).catch(() => {});
+        }
+        if (nuevos.length === 0 && anadir.size === 0) return;
+        if (clientesNuevos && nuevos.length > 0) saveClientes(clientesNuevos);
+        saveProyectos([...nuevos, ...proyectos.map((p) => (anadir.has(p.id) ? { ...p, documentos: [...toArray(p.documentos), ...anadir.get(p.id).map((d) => ({ id: uid(), nombre: `${d.tipo} — ${d.nombre}`, tipo: d.tipo, url: d.url, subidoEn: Date.now(), deCorreo: true }))] } : p))]);
+        if (nuevos.length) showToast(nuevos.length === 1 ? `Nuevo pedido de Uxcar por Gmail: ${nuevos[0].nombre}` : `${nuevos.length} pedidos nuevos de Uxcar por Gmail`);
+      } finally { correoUxCreandoRef.current = false; }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [correoUxPedidos, currentUser?.id, loading]);
 
   // Cada expediente nuevo de Uxcar crea su Proyecto en el CRM (cliente Uxcar). Se
   // "reserva" el expediente con una transacción para que, si hay dos personas con el
