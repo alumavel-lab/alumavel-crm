@@ -7489,7 +7489,7 @@ export default function App() {
               undefined,
               [],
               incidencia.proyectoId,
-              `Pedido generado desde la incidencia #${incidencia.numero}.`
+              `Pedido generado desde la incidencia #${incidencia.numero}${incidencia.clienteNombre ? ` (${incidencia.clienteNombre})` : ""}.`
             )}
             view={incidenciaView}
             setView={setIncidenciaView}
@@ -31744,7 +31744,7 @@ function IncidenciasModulo({ onHacerProyecto = null, onHacerPresupuesto = null, 
         incidencia={incidencia}
         proyecto={proyecto(incidencia.proyectoId)}
         cliente={clientes.find((c) => c.id === proyecto(incidencia.proyectoId)?.clienteId) || (incidencia.clienteNombre ? (clientes.find((c) => (c.nombre || "").trim().toLowerCase() === String(incidencia.clienteNombre).trim().toLowerCase()) || { nombre: incidencia.clienteNombre, movil: incidencia.telefono || "" }) : undefined)}
-        pedidos={pedidos.filter((pd) => pd.proyectoId === incidencia.proyectoId)}
+        pedidos={incidencia.proyectoId ? pedidos.filter((pd) => pd.proyectoId === incidencia.proyectoId) : []}
         proveedores={proveedores}
         openPedido={openPedido}
         onPedirMateriales={() => onPedirMateriales(incidencia)}
@@ -32390,8 +32390,8 @@ function IncidenciaDetail({ usuarios = [], onCambiar = null, onHacerProyecto = n
           )}
           <button
             onClick={onPedirMateriales}
-            disabled={!proyecto || checklistIncompleto}
-            title={!proyecto ? "Esta incidencia no tiene proyecto asociado" : checklistIncompleto ? "Completa antes el checklist \"Qué lleva la obra\" del proyecto" : ""}
+            disabled={checklistIncompleto}
+            title={!proyecto ? "Esta incidencia no tiene proyecto: el pedido se crea sin proyecto (puedes elegir uno en el formulario)" : checklistIncompleto ? "Completa antes el checklist \"Qué lleva la obra\" del proyecto" : ""}
             className="w-full flex items-center justify-center gap-2 bg-rose-600 hover:bg-rose-700 active:bg-rose-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-lg font-bold py-5 rounded-lg shadow-md cursor-pointer select-none"
           >
             <Plus size={22} /> PEDIR MATERIALES (CRISTAL, ETC.)
