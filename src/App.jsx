@@ -3650,7 +3650,7 @@ export default function App() {
     return String(max + 1);
   };
 
-  const upsertIncidencia = (data) => {
+  const upsertIncidencia = (data, opc) => {
     { const prI = data && data.proyectoId ? proyectos.find((x) => x.id === data.proyectoId) : null; completarCliente(prI && prI.clienteId, data && data.clienteNombre, { telefono: data && data.telefono, direccion: data && data.direccion, ubicacionMaps: data && data.ubicacionMaps }); }
     let next; let nuevaId = null; let numero = data.numero;
     const antes = data.id ? incidencias.find((i) => i.id === data.id) : null;
@@ -3659,7 +3659,7 @@ export default function App() {
       showToast("Incidencia actualizada");
     } else {
       nuevaId = uid(); numero = nextNumeroIncidencia();
-      next = [{ ...data, id: nuevaId, numero, gastos: [] }, ...incidencias];
+      next = [{ ...data, id: nuevaId, numero, gastos: [], creadaPor: data.creadaPor || (currentUser ? { id: currentUser.id || "", nombre: `${currentUser.nombre || ""} ${currentUser.apellidos || ""}`.trim() } : null), creadaTs: data.creadaTs || Date.now() }, ...incidencias];
       showToast("Incidencia dada de alta");
     }
     saveIncidencias(next);
@@ -3670,7 +3670,7 @@ export default function App() {
       const pr = proyectos.find((x) => x.id === data.proyectoId);
       ahora.filter((uid1) => uid1 && !antesL.includes(uid1)).forEach((uid1) => { try { crearTarea({ ref: { tipo: "incidencia", id: data.id || nuevaId }, titulo: `Incidencia #${numero || ""}${pr ? ` — #${pr.numero} ${pr.nombre || ""}` : ""}`.trim(), descripcion: `${data.especificaciones || ""}${data.observaciones ? `\n${data.observaciones}` : ""}`, asignadoA: uid1, asignadoANombre: ((toArray(usuarios).find((u) => u.id === uid1) || {}).nombre) || "", fechaLimite: data.fechaEntregaPrevista || "" }) } catch (e) { /* la incidencia ya está guardada */ } }); }
     // nueva: se abre su ficha para subir las fotos
-    if (nuevaId) { setIncidenciaDetailId(nuevaId); setIncidenciaView("detail"); } else setIncidenciaView("list");
+    if (nuevaId) { setIncidenciaDetailId(nuevaId); setIncidenciaView("detail"); } else if (!(opc && opc.quedarse)) setIncidenciaView("list");
   };
 
   const deleteIncidencia = (id) => {
@@ -31671,7 +31671,15 @@ function IncidenciasModulo({ onHacerProyecto = null, onHacerPresupuesto = null, 
   const [q, setQ] = useState("");
   const [estadoIncidencia, setEstadoIncidencia] = useState("");
   const [estadoTrabajo, setEstadoTrabajo] = useState("");
+  const [asignadaA, setAsignadaA] = useState(""); // filtro por responsable («__sin__» = sin asignar)
   const inputIncidenciasRef = useRef(null);
+  // A QUIÉN VA la incidencia: varios responsables (ids) o, si solo hay texto, el que se escribió a mano
+  const asignadosDe = (i) => {
+    const ids = toArray(i.responsablesIds).length ? toArray(i.responsablesIds).filter(Boolean) : (i.responsableActualId ? [i.responsableActualId] : []);
+    const nombres = ids.map((id) => { const u = toArray(usuarios).find((x) => x.id === id); return u ? `${u.nombre || ""} ${u.apellidos || ""}`.trim() : ""; }).filter(Boolean);
+    if (nombres.length) return nombres;
+    return i.responsableActual ? String(i.responsableActual).split(",").map((t) => t.trim()).filter(Boolean) : [];
+  };
 
   const manejarImportarIncidencias = async (file) => {
     if (!file) return;
@@ -31703,12 +31711,13 @@ function IncidenciasModulo({ onHacerProyecto = null, onHacerPresupuesto = null, 
     return incidencias.filter((i) => {
       if (estadoIncidencia && i.estadoIncidencia !== estadoIncidencia) return false;
       if (estadoTrabajo && i.estadoTrabajo !== estadoTrabajo) return false;
+      if (asignadaA) { const a = asignadosDe(i); if (asignadaA === "__sin__" ? a.length > 0 : !a.includes(asignadaA)) return false; }
       if (!q) return true;
       const p = proyecto(i.proyectoId);
       const s = `${i.numero} ${p?.numero || ""} ${p?.nombre || ""} ${clienteNombre(i.proyectoId) || ""} ${i.especificaciones}`.toLowerCase();
       return s.includes(q.toLowerCase());
     });
-  }, [incidencias, q, estadoIncidencia, estadoTrabajo, proyectos, clientes]);
+  }, [incidencias, q, estadoIncidencia, estadoTrabajo, asignadaA, usuarios, proyectos, clientes]);
 
   if (view === "form") {
     const editing = incidencias.find((i) => i.id === editId) || null;
@@ -31747,6 +31756,8 @@ function IncidenciasModulo({ onHacerProyecto = null, onHacerPresupuesto = null, 
         onDelete={() => onDelete(incidencia.id)}
         isAdmin={isAdmin}
         onInlineUpdate={onInlineUpdate}
+        usuarios={usuarios}
+        onCambiar={(patch) => onUpsert({ ...incidencia, ...patch }, { quedarse: true })}
       />
     );
   }
@@ -31808,6 +31819,11 @@ function IncidenciasModulo({ onHacerProyecto = null, onHacerPresupuesto = null, 
           <option value="">Estado de la incidencia</option>
           {ESTADO_INCIDENCIA.map((t) => <option key={t}>{t}</option>)}
         </Select>
+        <Select value={asignadaA} onChange={(e) => setAsignadaA(e.target.value)} className="max-w-[190px]">
+          <option value="">Asignada a (todos)</option>
+          <option value="__sin__">Sin asignar</option>
+          {[...new Set(incidencias.flatMap(asignadosDe))].sort((a, b) => a.localeCompare(b, "es")).map((n) => <option key={n} value={n}>{n}</option>)}
+        </Select>
       </div>
 
       <div className="bg-white rounded-lg border border-slate-200 overflow-x-auto">
@@ -31818,6 +31834,8 @@ function IncidenciasModulo({ onHacerProyecto = null, onHacerPresupuesto = null, 
               <th className="px-4 py-3 font-semibold">Proyecto</th>
               <th className="px-4 py-3 font-semibold">Cliente</th>
               <th className="px-4 py-3 font-semibold">Fecha</th>
+              <th className="px-4 py-3 font-semibold">Creada por</th>
+              <th className="px-4 py-3 font-semibold">Asignada a</th>
               <th className="px-4 py-3 font-semibold">Estado trabajo</th>
               <th className="px-4 py-3 font-semibold">Estado incidencia</th>
               <th className="px-4 py-3"></th>
@@ -31825,7 +31843,7 @@ function IncidenciasModulo({ onHacerProyecto = null, onHacerPresupuesto = null, 
           </thead>
           <tbody>
             {filtered.length === 0 && (
-              <tr><td colSpan={7} className="px-4 py-10 text-center text-slate-400 text-sm">No hay incidencias que coincidan con la búsqueda.</td></tr>
+              <tr><td colSpan={9} className="px-4 py-10 text-center text-slate-400 text-sm">No hay incidencias que coincidan con la búsqueda.</td></tr>
             )}
             {filtered.map((i) => {
               const p = proyecto(i.proyectoId);
@@ -31835,6 +31853,8 @@ function IncidenciasModulo({ onHacerProyecto = null, onHacerPresupuesto = null, 
                   <td className="px-4 py-3 font-medium text-slate-800">{p ? `#${p.numero} — ${p.nombre}` : i.proyectoId ? "Proyecto eliminado" : <span className="text-slate-500 italic">Sin proyecto</span>}</td>
                   <td className="px-4 py-3 text-slate-600">{clienteNombre(i.proyectoId) || i.clienteNombre || "—"}</td>
                   <td className="px-4 py-3 text-slate-500">{fmtDate(i.fecha)}</td>
+                  <td className="px-4 py-3 text-slate-600 whitespace-nowrap">{(i.creadaPor && i.creadaPor.nombre) || "—"}</td>
+                  <td className="px-4 py-3">{(() => { const a = asignadosDe(i); return a.length ? <div className="flex flex-wrap gap-1">{a.map((n) => <span key={n} className="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 whitespace-nowrap">{n}</span>)}</div> : <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-500">Sin asignar</span>; })()}</td>
                   <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
                     <select
                       value={i.estadoTrabajo}
@@ -32091,7 +32111,7 @@ function ComentarioFoto({ valor, onGuardar }) {
     </div>
   );
 }
-function IncidenciaDetail({ onHacerProyecto = null, onHacerPresupuesto = null, onFechaGarantia = null, incidencia, proyecto, cliente, pedidos, proveedores, openPedido, onPedirMateriales, onMandarMontadores, onBack, onEdit, onDelete, onInlineUpdate, isAdmin }) {
+function IncidenciaDetail({ usuarios = [], onCambiar = null, onHacerProyecto = null, onHacerPresupuesto = null, onFechaGarantia = null, incidencia, proyecto, cliente, pedidos, proveedores, openPedido, onPedirMateriales, onMandarMontadores, onBack, onEdit, onDelete, onInlineUpdate, isAdmin }) {
   const [tab, setTab] = useState("datos");
   const gastos = incidencia.gastos || [];
   const totalGastos = gastos.reduce((s, g) => s + (parseFloat(g.importe) || 0), 0);
@@ -32225,8 +32245,19 @@ function IncidenciaDetail({ onHacerProyecto = null, onHacerPresupuesto = null, o
       </div>
 
       <div className="flex flex-wrap gap-2 mb-6 mt-3">
-        <Badge className={ESTADO_TRABAJO_INCIDENCIA_STYLE[incidencia.estadoTrabajo]}>Trabajo: {incidencia.estadoTrabajo}</Badge>
-        <Badge className={ESTADO_INCIDENCIA_STYLE[incidencia.estadoIncidencia]}>Incidencia: {incidencia.estadoIncidencia}</Badge>
+        {onCambiar ? (<>
+          <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">Trabajo
+            <select value={incidencia.estadoTrabajo} onChange={(e) => onCambiar({ estadoTrabajo: e.target.value })} className={`text-[11px] font-medium ring-1 whitespace-nowrap rounded px-2 py-1 border-0 cursor-pointer ${ESTADO_TRABAJO_INCIDENCIA_STYLE[incidencia.estadoTrabajo]}`}>
+              {Object.keys(ESTADO_TRABAJO_INCIDENCIA_STYLE).map((e) => <option key={e} value={e}>{e}</option>)}
+            </select></label>
+          <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">Incidencia
+            <select value={incidencia.estadoIncidencia} onChange={(e) => onCambiar({ estadoIncidencia: e.target.value })} className={`text-[11px] font-medium ring-1 whitespace-nowrap rounded px-2 py-1 border-0 cursor-pointer ${ESTADO_INCIDENCIA_STYLE[incidencia.estadoIncidencia]}`}>
+              {Object.keys(ESTADO_INCIDENCIA_STYLE).map((e) => <option key={e} value={e}>{e}</option>)}
+            </select></label>
+        </>) : (<>
+          <Badge className={ESTADO_TRABAJO_INCIDENCIA_STYLE[incidencia.estadoTrabajo]}>Trabajo: {incidencia.estadoTrabajo}</Badge>
+          <Badge className={ESTADO_INCIDENCIA_STYLE[incidencia.estadoIncidencia]}>Incidencia: {incidencia.estadoIncidencia}</Badge>
+        </>)}
       </div>
 
       <div className="flex gap-1 mb-4 border-b border-slate-200">
@@ -32249,7 +32280,21 @@ function IncidenciaDetail({ onHacerProyecto = null, onHacerPresupuesto = null, o
             <InfoRow icon={<Euro size={14} />} label="Importe presupuesto" value={money(proyecto?.importePresupuesto)} />
             <InfoRow icon={<MapPin size={14} />} label="Dirección" value={<>{incidencia.direccion || proyecto?.ubicacion || "—"}{(incidencia.ubicacionMaps || proyecto?.ubicacionMaps) ? <> · <a href={urlMapsDe(incidencia.ubicacionMaps || proyecto?.ubicacionMaps)} target="_blank" rel="noreferrer" className="text-sky-700 underline font-semibold">📍 Ver en Maps</a></> : null}</>} />
             <InfoRow icon={<Users size={14} />} label="Responsable inicial" value={incidencia.responsableInicial || "—"} />
-            <InfoRow icon={<Users size={14} />} label="Asignada a" value={incidencia.responsableActual || "Sin asignar (la ven todos los montadores)"} />
+            <InfoRow icon={<Users size={14} />} label="Creada por" value={`${(incidencia.creadaPor && incidencia.creadaPor.nombre) || "—"}${incidencia.creadaTs ? ` · ${new Date(incidencia.creadaTs).toLocaleString("es-ES", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })}` : ""}`} />
+            <InfoRow icon={<Users size={14} />} label="Asignada a" value={(() => {
+              const ids = toArray(incidencia.responsablesIds).length ? toArray(incidencia.responsablesIds).filter(Boolean) : (incidencia.responsableActualId ? [incidencia.responsableActualId] : []);
+              const nom = (id) => { const u = toArray(usuarios).find((x) => x.id === id); return u ? `${u.nombre || ""} ${u.apellidos || ""}`.trim() : id; };
+              if (!onCambiar) return incidencia.responsableActual || "Sin asignar (la ven todos los montadores)";
+              const poner = (lista) => onCambiar({ responsablesIds: lista, responsableActualId: lista[0] || "", responsableActual: lista.map(nom).join(", ") });
+              return (<div className="space-y-1">
+                {ids.length > 0 ? <div className="flex flex-wrap gap-1">{ids.map((id) => <span key={id} className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-1 rounded bg-emerald-100 text-emerald-900">{nom(id)}<button type="button" onClick={() => poner(ids.filter((x) => x !== id))} className="text-emerald-700 hover:text-rose-600">✕</button></span>)}</div>
+                  : <div className="text-slate-500">{incidencia.responsableActual || "Sin asignar (la ven todos los montadores)"}</div>}
+                <select value="" onChange={(e) => { if (e.target.value) poner([...ids, e.target.value]); }} className="border border-slate-300 rounded px-2 py-1 text-xs bg-white">
+                  <option value="">{ids.length ? "+ Añadir otro responsable…" : "Asignar a…"}</option>
+                  {toArray(usuarios).filter((u) => u && u.id && !ids.includes(u.id)).map((u) => <option key={u.id} value={u.id}>{`${u.nombre || ""} ${u.apellidos || ""}`.trim()}</option>)}
+                </select>
+              </div>);
+            })()} />
             <InfoRow icon={<Users size={14} />} label="Comercial asociado" value={incidencia.comercialAsociado || "—"} />
             <InfoRow icon={<FileText size={14} />} label="Entrega prevista / entregado" value={`${fmtDate(incidencia.fechaEntregaPrevista)} / ${fmtDate(incidencia.fechaEntregado)}`} />
           </div>
