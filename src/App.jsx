@@ -2028,7 +2028,9 @@ export default function App() {
 
   const saveMediciones = (next) => { setMediciones(next); persist("mediciones", next); };
 
-  const upsertMedicion = (data) => {
+  const upsertMedicion = (rawData) => {
+    // «Crear tarea» del formulario: no se guarda dentro de la medición, se convierte en una tarea en Tareas
+    const { _tarea, ...data } = rawData;
     if (data.id && mediciones.some((m) => m.id === data.id)) {
       saveMediciones(mediciones.map((m) => (m.id === data.id ? { ...m, ...data } : m)));
       showToast("Medición actualizada");
@@ -2036,6 +2038,18 @@ export default function App() {
       const nueva = { ...data, id: data.id || uid() };
       saveMediciones([nueva, ...mediciones]);
       showToast("Medición creada");
+    }
+    if (_tarea && _tarea.para) {
+      const u = toArray(usuarios).find((x) => x && x.id === _tarea.para);
+      crearTarea({
+        ref: { tipo: "medicion", id: data.id },
+        titulo: `Medición: ${data.clienteNombre || "sin nombre"}`,
+        descripcion: `${data.direccion ? `Dirección: ${data.direccion}\n` : ""}${data.fecha ? `Avisado el: ${data.fecha}\n` : ""}${data.fechaVisita ? `Visita estimada: ${data.fechaVisita}\n` : ""}${data.fechaLimite ? `Fecha límite: ${data.fechaLimite}\n` : ""}${data.ubicacionMaps ? `Ubicación: ${urlMapsDe(data.ubicacionMaps)}\n` : ""}${data.notas || ""}`.trim(),
+        asignadoA: _tarea.para,
+        asignadoANombre: u ? `${u.nombre} ${u.apellidos || ""}`.trim() : "",
+        fechaLimite: data.fechaLimite || "",
+        avisarEmail: true,
+      });
     }
   };
 
@@ -2293,15 +2307,16 @@ export default function App() {
     saveTareas([nueva, ...tareas]);
     showToast("Tarea creada");
     // Tarea urgente asignada a otra persona: además del aviso dentro del CRM, le llega un email
-    if (nueva.urgente && nueva.asignadoA && nueva.asignadoA !== currentUser?.id) {
+    // (también si quien la crea pide avisar por correo, p. ej. al asignar una medición)
+    if ((nueva.urgente || data.avisarEmail) && nueva.asignadoA && nueva.asignadoA !== currentUser?.id) {
       const dest = toArray(usuarios).find((u) => u && u.id === nueva.asignadoA);
       if (dest && dest.email) {
         fetch("/.netlify/functions/enviar-email", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             destinatario: dest.email,
-            asunto: `🚨 Tarea urgente: ${nueva.titulo}`,
-            cuerpo: `Hola ${dest.nombre || ""},\n\n${nueva.asignadoPorNombre || "Alguien del equipo"} te ha asignado una tarea URGENTE en el CRM:\n\n${nueva.titulo}\n${nueva.descripcion ? `\n${nueva.descripcion}\n` : ""}\nFecha límite: ${nueva.fechaLimite}\n\nEntra en el CRM > Tareas para verla.`,
+            asunto: `${nueva.urgente ? "🚨 Tarea urgente" : "📋 Nueva tarea"}: ${nueva.titulo}`,
+            cuerpo: `Hola ${dest.nombre || ""},\n\n${nueva.asignadoPorNombre || "Alguien del equipo"} te ha asignado una tarea${nueva.urgente ? " URGENTE" : ""} en el CRM:\n\n${nueva.titulo}\n${nueva.descripcion ? `\n${nueva.descripcion}\n` : ""}\nFecha límite: ${nueva.fechaLimite}\n\nEntra en el CRM > Tareas para verla.`,
             replyTo: currentUser?.email || "",
           }),
         }).catch(() => { /* el aviso dentro del CRM le llegará igualmente */ });
@@ -3887,6 +3902,7 @@ export default function App() {
     else if (d.tipo === "pedido") openPedidoFromCalendar(d.id);
     else if (d.tipo === "presupuesto") { setModulo("presupuestos"); setPresupuestoDetailId(d.id); setPresupuestoView("detail"); }
     else if (d.tipo === "lead") { setModulo("leads"); setLeadDetailId(d.id); setLeadView("detail"); }
+    else if (d.tipo === "medicion") { setModulo("mediciones"); setMedicionDetailId(d.id); setMedicionView("detail"); }
   };
   const openIncidenciaFromCalendar = (id) => { setModulo("incidencias"); setIncidenciaDetailId(id); setIncidenciaView("detail"); };
   const cambiarFechaProyecto = (id, campo, nuevaFecha) => {
@@ -7793,6 +7809,7 @@ export default function App() {
             detailId={medicionDetailId}
             setDetailId={setMedicionDetailId}
             onUpsert={upsertMedicion}
+            usuarios={usuarios}
             onDelete={deleteMedicion}
             incidencias={incidencias}
             onUpsertIncidencia={upsertIncidencia}
@@ -29233,7 +29250,7 @@ function TechosMedicion({ medicionId }) {
   );
 }
 
-function MedicionesModulo({ mediciones, view, setView, editId, setEditId, detailId, setDetailId, onUpsert, onDelete, incidencias, onUpsertIncidencia, onPasarAPresupuesto }) {
+function MedicionesModulo({ mediciones, view, setView, editId, setEditId, detailId, setDetailId, onUpsert, usuarios, onDelete, incidencias, onUpsertIncidencia, onPasarAPresupuesto }) {
   const [q, setQ] = useState("");
   const [zonaMed, setZonaMed] = useState(uxcNav.id ? (uxcNav.propia ? "propia" : "uxcar") : "normal"); // "normal" | "uxcar" (Aena) | "propia"
   const [uxcTodas, setUxcTodas] = useState([]); // mediciones de Uxcar y propias: salen también en la lista general
@@ -29250,6 +29267,7 @@ function MedicionesModulo({ mediciones, view, setView, editId, setEditId, detail
     return (
       <MedicionForm
         initial={editing}
+        usuarios={usuarios}
         onCancel={() => setView(editId ? "detail" : "list")}
         onSave={(data) => { onUpsert(data); setDetailId(data.id); setView("detail"); }}
       />
@@ -29264,6 +29282,7 @@ function MedicionesModulo({ mediciones, view, setView, editId, setEditId, detail
         medicion={medicion}
         onBack={() => setView("list")}
         onEdit={() => { setEditId(medicion.id); setView("form"); }}
+        onActualizar={(patch) => onUpsert({ id: medicion.id, ...patch })}
         onDelete={() => { onDelete(medicion.id); setView("list"); }}
         incidencias={incidencias}
         onUpsertIncidencia={onUpsertIncidencia}
@@ -31240,19 +31259,106 @@ function UxcExpediente({ exp, onBack }) {
   );
 }
 
-function MedicionForm({ initial, onCancel, onSave }) {
+// Documentos, fotos y vídeos de una medición: se suben a Storage (como los de pedidos y proyectos) y quedan guardados en la medición.
+const MED_ARCH_MAX_MB = 150;
+const medEsImagen = (d) => /^image\//.test(d.tipo || "") || /\.(jpe?g|png|webp|heic|gif)$/i.test(d.nombre || "");
+const medEsVideo = (d) => /^video\//.test(d.tipo || "") || /\.(mp4|mov|m4v|webm|avi|3gp)$/i.test(d.nombre || "");
+function ArchivosMedicion({ archivos, onChange, carpeta }) {
+  const [subiendo, setSubiendo] = useState("");
+  const [error, setError] = useState("");
+  const inputRef = useRef(null);
+  const docs = toArray(archivos);
+  const subir = async (lista) => {
+    const files = [...(lista || [])];
+    if (!files.length) return;
+    setError(""); const nuevos = []; const fallos = [];
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      if (file.size > MED_ARCH_MAX_MB * 1024 * 1024) { fallos.push(`«${file.name}» pesa más de ${MED_ARCH_MAX_MB} MB`); continue; }
+      setSubiendo(`Subiendo ${i + 1} de ${files.length}: ${file.name}…`);
+      try {
+        const url = await subirArchivoAStorage(file, carpeta);
+        nuevos.push({ id: uid(), nombre: file.name, url, tipo: file.type || "", subidoEn: Date.now() });
+      } catch (e) { fallos.push(`«${file.name}» no se pudo subir`); }
+    }
+    setSubiendo("");
+    if (nuevos.length) onChange(JSON.parse(JSON.stringify([...docs, ...nuevos])));
+    if (fallos.length) setError(fallos.join(" · "));
+  };
+  const quitar = (d) => { if (window.confirm(`¿Quitar «${d.nombre}» de la medición?`)) onChange(JSON.parse(JSON.stringify(docs.filter((x) => x.id !== d.id)))); };
+  const fotos = docs.filter(medEsImagen), videos = docs.filter(medEsVideo), otros = docs.filter((d) => !medEsImagen(d) && !medEsVideo(d));
+  const Quitar = ({ d }) => <button type="button" onClick={() => quitar(d)} className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-600 text-white text-xs leading-5" title="Quitar">×</button>;
+  return (
+    <div className="border border-slate-200 rounded-md p-3 bg-white">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <span className="text-[11px] font-semibold tracking-wide uppercase text-slate-500">📎 Documentos, fotos y vídeos</span>
+        <button type="button" onClick={() => inputRef.current?.click()} disabled={!!subiendo}
+          className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 border border-slate-300 px-2.5 py-1.5 rounded-md hover:bg-slate-50 disabled:opacity-60">
+          {subiendo ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />} {subiendo ? "Subiendo…" : "Añadir archivos"}
+        </button>
+        <input ref={inputRef} type="file" multiple className="hidden"
+          accept="image/*,video/*,.pdf,.xls,.xlsx,.csv,.doc,.docx,.odt,.ods,.txt,.dwg,.dxf"
+          onChange={(e) => { subir(e.target.files); e.target.value = ""; }} />
+      </div>
+      {subiendo && <p className="text-xs text-sky-700 font-semibold mb-2">{subiendo} No cierres esta pantalla hasta que termine.</p>}
+      {fotos.length > 0 && (
+        <div className="flex flex-wrap gap-2 mb-2">
+          {fotos.map((d) => (
+            <div key={d.id} className="relative">
+              <a href={d.url} target="_blank" rel="noreferrer" title={d.nombre}><img src={d.url} alt={d.nombre} loading="lazy" className="w-24 h-20 object-cover rounded border border-slate-200" /></a>
+              <Quitar d={d} />
+            </div>
+          ))}
+        </div>
+      )}
+      {videos.length > 0 && (
+        <div className="flex flex-wrap gap-2 mb-2">
+          {videos.map((d) => (
+            <div key={d.id} className="relative w-56">
+              <video src={d.url} controls preload="metadata" className="w-56 rounded border border-slate-200 bg-black" />
+              <div className="text-[11px] text-slate-500 truncate" title={d.nombre}>{d.nombre}</div>
+              <Quitar d={d} />
+            </div>
+          ))}
+        </div>
+      )}
+      {otros.map((d) => (
+        <div key={d.id} className="flex items-center gap-2 text-sm py-0.5">
+          <FileText size={14} className="text-slate-400 shrink-0" />
+          <a href={d.url} target="_blank" rel="noreferrer" className="text-[#2E8B57] hover:underline truncate">{d.nombre}</a>
+          {fechaDoc(d) && <span className="text-[11px] text-slate-400 shrink-0">{fechaDoc(d)}</span>}
+          <button type="button" onClick={() => quitar(d)} className="text-slate-300 hover:text-rose-500 shrink-0" title="Quitar"><X size={14} /></button>
+        </div>
+      ))}
+      {!docs.length && !subiendo && <p className="text-xs text-slate-400">Sin archivos. Puedes guardar aquí planos, PDF, fotos y vídeos de la visita (hasta {MED_ARCH_MAX_MB} MB cada uno).</p>}
+      {error && <p className="text-xs text-rose-600 font-semibold mt-1">⚠ {error}</p>}
+    </div>
+  );
+}
+
+function MedicionForm({ initial, onCancel, onSave, usuarios }) {
   const [f, setF] = useState(
     initial || { id: null, clienteNombre: "", direccion: "", fecha: new Date().toISOString().slice(0, 10), notas: "" }
   );
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const [errorMsg, setErrorMsg] = useState("");
+  // «Mandar como tarea»: casilla + a quién + para qué día. Al guardar crea la tarea en Tareas y le avisa por correo.
+  const idNuevoRef = useRef(uid()); // para la carpeta de archivos de una medición que aún no tiene id
+  const [conTarea, setConTarea] = useState(false);
+  const [tareaPara, setTareaPara] = useState("");
+  // Plazo: se cuenta desde el día que nos avisan (fecha de aviso) y por defecto son 3 días; se puede cambiar a mano.
+  const sumar3 = (d) => { if (!d) return ""; const x = new Date(`${d}T12:00:00`); x.setDate(x.getDate() + 3); return x.toLocaleDateString("sv-SE"); };
+  const [limiteManual, setLimiteManual] = useState(!!(initial && initial.fechaLimite));
+  const cambiarAviso = (e) => { const v = e.target.value; setF((prev) => ({ ...prev, fecha: v, ...(limiteManual ? {} : { fechaLimite: sumar3(v) }) })); };
+  useEffect(() => { if (!f.fechaLimite && f.fecha) setF((prev) => ({ ...prev, fechaLimite: sumar3(prev.fecha) })); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const submit = (e) => {
     if (e && e.preventDefault) e.preventDefault();
     if (!f.clienteNombre.trim()) { setErrorMsg("Falta el nombre del cliente (es obligatorio)."); return; }
     if (!f.fecha) { setErrorMsg("Falta la fecha (es obligatoria)."); return; }
+    if (conTarea && !tareaPara) { setErrorMsg("Has marcado «Mandar como tarea»: elige a quién se la mandas."); return; }
     setErrorMsg("");
-    onSave({ ...f, id: f.id || uid() });
+    onSave({ ...f, id: f.id || idNuevoRef.current, ...(conTarea && tareaPara ? { _tarea: { para: tareaPara } } : {}) });
   };
 
   return (
@@ -31277,12 +31383,41 @@ function MedicionForm({ initial, onCancel, onSave }) {
           <TextInput value={f.direccion} onChange={set("direccion")} placeholder="Dirección donde se mide" />
         </Field>
           <Field label="📍 Ubicación (Google Maps)"><CampoUbicacion valor={f.ubicacionMaps} onChange={(v) => setF((prev) => ({ ...prev, ubicacionMaps: v }))} direccion={f.direccion} /></Field>
-        <Field label="Fecha" required>
-          <TextInput type="date" value={f.fecha} onChange={set("fecha")} />
-        </Field>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="Fecha de aviso" required>
+            <TextInput type="date" value={f.fecha || ""} onChange={cambiarAviso} />
+          </Field>
+          <Field label="Visita estimada">
+            <TextInput type="date" value={f.fechaVisita || ""} onChange={set("fechaVisita")} />
+          </Field>
+          <Field label="Fecha límite">
+            <TextInput type="date" value={f.fechaLimite || ""} onChange={(e) => { setLimiteManual(true); setF((prev) => ({ ...prev, fechaLimite: e.target.value })); }} />
+          </Field>
+          <p className="sm:col-span-3 text-[11px] text-slate-500">La fecha límite sale sola: 3 días desde el día que nos avisan. Si se pasa sin hacerse, el CRM avisa (en Tareas, como vencida) a quien la tenga asignada y a quien revisa las tareas del equipo.</p>
+        </div>
         <Field label="Notas">
           <TextArea value={f.notas} onChange={set("notas")} rows={3} placeholder="Cualquier apunte general de la visita" />
         </Field>
+        <ArchivosMedicion archivos={f.archivos} onChange={(l) => setF((prev) => ({ ...prev, archivos: l }))} carpeta={`mediciones/${f.id || idNuevoRef.current}`} />
+        <div className="border border-emerald-200 bg-emerald-50/50 rounded-md p-3 space-y-3">
+          <label className="flex items-center gap-2 text-sm font-semibold text-slate-700 cursor-pointer">
+            <input type="checkbox" checked={conTarea} onChange={(e) => setConTarea(e.target.checked)} className="w-4 h-4 accent-[#2E8B57]" />
+            Mandar esta medición como tarea
+          </label>
+          {conTarea && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <Field label="¿A quién se la mandas?" required>
+                  <Select value={tareaPara} onChange={(e) => setTareaPara(e.target.value)}>
+                    <option value="">Elige a una persona…</option>
+                    {opcionesAsignarTrabajo(usuarios)}
+                  </Select>
+                </Field>
+              </div>
+              <p className="sm:col-span-3 text-[11px] text-slate-500">Al guardar se crea la tarea en Tareas (le sale con aviso en el CRM), con la fecha límite de arriba, y le llega un correo con la dirección, la ubicación, la visita estimada y las notas.</p>
+            </div>
+          )}
+        </div>
         <div className="flex gap-3 pt-2">
           <button type="button" onClick={onCancel} className="px-4 py-2 rounded-md border border-slate-300 text-sm font-semibold text-slate-600">Cancelar</button>
           <button type="submit" style={{ backgroundColor: "#2E8B57", color: "#ffffff" }} className="px-4 py-2 rounded-md text-sm font-semibold">Guardar</button>
@@ -31292,7 +31427,7 @@ function MedicionForm({ initial, onCancel, onSave }) {
   );
 }
 
-function MedicionDetail({ medicion, onBack, onEdit, onDelete, incidencias, onUpsertIncidencia, onPasarAPresupuesto }) {
+function MedicionDetail({ medicion, onBack, onEdit, onActualizar, onDelete, incidencias, onUpsertIncidencia, onPasarAPresupuesto }) {
   return (
     <div className="p-8 max-w-5xl overflow-x-hidden">
       <button onClick={onBack} className="flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800 mb-5"><ChevronLeft size={16} /> Volver</button>
@@ -31301,6 +31436,7 @@ function MedicionDetail({ medicion, onBack, onEdit, onDelete, incidencias, onUps
         <div>
           <h1 className="font-display text-2xl font-extrabold text-slate-900">{medicion.clienteNombre}</h1>
           <p className="text-sm text-slate-500 mt-1">{medicion.direccion || "Sin dirección"} · {medicion.fecha || "—"}{medicion.ubicacionMaps ? <> · <a href={urlMapsDe(medicion.ubicacionMaps)} target="_blank" rel="noreferrer" className="text-sky-700 underline font-semibold">📍 Ver en Maps</a></> : null}</p>
+          {(medicion.fechaVisita || medicion.fechaLimite) && <p className="text-sm text-slate-500 mt-1">{medicion.fechaVisita ? `Visita estimada: ${fmtDate(medicion.fechaVisita)}` : ""}{medicion.fechaVisita && medicion.fechaLimite ? " · " : ""}{medicion.fechaLimite ? <span className={!medicion.presupuestoCreado && medicion.fechaLimite < new Date().toLocaleDateString("sv-SE") ? "text-rose-600 font-semibold" : ""}>Límite: {fmtDate(medicion.fechaLimite)}</span> : null}</p>}
           {medicion.notas && <p className="text-sm text-slate-500 mt-1">{medicion.notas}</p>}
         </div>
         <div className="flex gap-2">
@@ -31314,6 +31450,10 @@ function MedicionDetail({ medicion, onBack, onEdit, onDelete, incidencias, onUps
           ✓ Esta medición ya se pasó a presupuesto. Si mides algo más, puedes volver a pasarla a presupuesto cuando quieras.
         </div>
       )}
+
+      <div className="mb-6 max-w-3xl">
+        <ArchivosMedicion archivos={medicion.archivos} onChange={(l) => onActualizar({ archivos: l })} carpeta={`mediciones/${medicion.id}`} />
+      </div>
 
       <ControlElementosPorVivienda
         basePath={`mediciones/${medicion.id}/detalle`}
