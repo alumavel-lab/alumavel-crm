@@ -2050,6 +2050,16 @@ export default function App() {
         fechaLimite: data.fechaLimite || "",
         avisarEmail: true,
       });
+      // Aviso por WhatsApp: se abre el chat con el mensaje ya escrito y solo hay que darle a enviar (WhatsApp no deja enviar solo sin la API de empresa)
+      if (_tarea.whatsapp) {
+        const tel = String((u && u.telefono) || "").replace(/\D/g, "");
+        if (!tel) showToast(`${u ? u.nombre : "Esa persona"} no tiene teléfono en Usuarios: no se puede avisar por WhatsApp`, "error");
+        else {
+          const num = tel.length === 9 ? `34${tel}` : tel;
+          const msg = `Hola ${u.nombre || ""}, te he mandado una medición:\n📍 ${data.clienteNombre || ""}${data.direccion ? ` · ${data.direccion}` : ""}${data.ubicacionMaps ? `\n${urlMapsDe(data.ubicacionMaps)}` : ""}${data.fechaVisita ? `\n🗓 Visita estimada: ${fmtDate(data.fechaVisita)}` : ""}${data.fechaLimite ? `\n⏰ Fecha límite: ${fmtDate(data.fechaLimite)}` : ""}\nTe llega también por correo y en CRM > Tareas.`;
+          window.open(`https://wa.me/${num}?text=${encodeURIComponent(msg)}`, "_blank");
+        }
+      }
     }
   };
 
@@ -31345,6 +31355,7 @@ function MedicionForm({ initial, onCancel, onSave, usuarios }) {
   // «Mandar como tarea»: casilla + a quién + para qué día. Al guardar crea la tarea en Tareas y le avisa por correo.
   const idNuevoRef = useRef(uid()); // para la carpeta de archivos de una medición que aún no tiene id
   const [conTarea, setConTarea] = useState(false);
+  const [avisoWhatsapp, setAvisoWhatsapp] = useState(true);
   const [tareaPara, setTareaPara] = useState("");
   // Plazo: se cuenta desde el día que nos avisan (fecha de aviso) y por defecto son 3 días; se puede cambiar a mano.
   const sumar3 = (d) => { if (!d) return ""; const x = new Date(`${d}T12:00:00`); x.setDate(x.getDate() + 3); return x.toLocaleDateString("sv-SE"); };
@@ -31358,7 +31369,7 @@ function MedicionForm({ initial, onCancel, onSave, usuarios }) {
     if (!f.fecha) { setErrorMsg("Falta la fecha (es obligatoria)."); return; }
     if (conTarea && !tareaPara) { setErrorMsg("Has marcado «Mandar como tarea»: elige a quién se la mandas."); return; }
     setErrorMsg("");
-    onSave({ ...f, id: f.id || idNuevoRef.current, ...(conTarea && tareaPara ? { _tarea: { para: tareaPara } } : {}) });
+    onSave({ ...f, id: f.id || idNuevoRef.current, ...(conTarea && tareaPara ? { _tarea: { para: tareaPara, whatsapp: avisoWhatsapp } } : {}) });
   };
 
   return (
@@ -31414,6 +31425,10 @@ function MedicionForm({ initial, onCancel, onSave, usuarios }) {
                   </Select>
                 </Field>
               </div>
+              <label className="sm:col-span-3 flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+                <input type="checkbox" checked={avisoWhatsapp} onChange={(e) => setAvisoWhatsapp(e.target.checked)} className="w-4 h-4 accent-[#2E8B57]" />
+                Avisar también por WhatsApp (se abre el chat con el mensaje listo; solo das a enviar)
+              </label>
               <p className="sm:col-span-3 text-[11px] text-slate-500">Al guardar se crea la tarea en Tareas (le sale con aviso en el CRM), con la fecha límite de arriba, y le llega un correo con la dirección, la ubicación, la visita estimada y las notas.</p>
             </div>
           )}
