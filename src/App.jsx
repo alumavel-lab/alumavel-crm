@@ -2028,7 +2028,9 @@ export default function App() {
 
   const saveMediciones = (next) => { setMediciones(next); persist("mediciones", next); };
 
-  const upsertMedicion = (data) => {
+  const upsertMedicion = (rawData) => {
+    // «Crear tarea» del formulario: no se guarda dentro de la medición, se convierte en una tarea en Tareas
+    const { _tarea, ...data } = rawData;
     if (data.id && mediciones.some((m) => m.id === data.id)) {
       saveMediciones(mediciones.map((m) => (m.id === data.id ? { ...m, ...data } : m)));
       showToast("Medición actualizada");
@@ -2036,6 +2038,28 @@ export default function App() {
       const nueva = { ...data, id: data.id || uid() };
       saveMediciones([nueva, ...mediciones]);
       showToast("Medición creada");
+    }
+    if (_tarea && _tarea.para) {
+      const u = toArray(usuarios).find((x) => x && x.id === _tarea.para);
+      crearTarea({
+        ref: { tipo: "medicion", id: data.id },
+        titulo: `Medición: ${data.clienteNombre || "sin nombre"}`,
+        descripcion: `${data.direccion ? `Dirección: ${data.direccion}\n` : ""}${data.fecha ? `Avisado el: ${data.fecha}\n` : ""}${data.fechaVisita ? `Visita estimada: ${data.fechaVisita}\n` : ""}${data.fechaLimite ? `Fecha límite: ${data.fechaLimite}\n` : ""}${data.ubicacionMaps ? `Ubicación: ${urlMapsDe(data.ubicacionMaps)}\n` : ""}${data.notas || ""}`.trim(),
+        asignadoA: _tarea.para,
+        asignadoANombre: u ? `${u.nombre} ${u.apellidos || ""}`.trim() : "",
+        fechaLimite: data.fechaLimite || "",
+        avisarEmail: true,
+      });
+      // Aviso por WhatsApp: se abre el chat con el mensaje ya escrito y solo hay que darle a enviar (WhatsApp no deja enviar solo sin la API de empresa)
+      if (_tarea.whatsapp) {
+        const tel = String((u && u.telefono) || "").replace(/\D/g, "");
+        if (!tel) showToast(`${u ? u.nombre : "Esa persona"} no tiene teléfono en Usuarios: no se puede avisar por WhatsApp`, "error");
+        else {
+          const num = tel.length === 9 ? `34${tel}` : tel;
+          const msg = `Hola ${u.nombre || ""}, te he mandado una medición:\n📍 ${data.clienteNombre || ""}${data.direccion ? ` · ${data.direccion}` : ""}${data.ubicacionMaps ? `\n${urlMapsDe(data.ubicacionMaps)}` : ""}${data.fechaVisita ? `\n🗓 Visita estimada: ${fmtDate(data.fechaVisita)}` : ""}${data.fechaLimite ? `\n⏰ Fecha límite: ${fmtDate(data.fechaLimite)}` : ""}\nTe llega también por correo y en CRM > Tareas.`;
+          window.open(`https://wa.me/${num}?text=${encodeURIComponent(msg)}`, "_blank");
+        }
+      }
     }
   };
 
@@ -2281,6 +2305,7 @@ export default function App() {
       asignadoPor: currentUser?.id || null,
       asignadoPorNombre: currentUser ? `${currentUser.nombre} ${currentUser.apellidos || ""}`.trim() : "",
       requiereConfirmacion: !!data.requiereConfirmacion,
+      ...(data.urgente ? { urgente: true } : {}),
       fechaLimite: data.fechaLimite || fechaLimitePorDefecto(),
       salaId: data.salaId || null,
       salaNombre: data.salaNombre || "",
@@ -2291,6 +2316,22 @@ export default function App() {
     };
     saveTareas([nueva, ...tareas]);
     showToast("Tarea creada");
+    // Tarea urgente asignada a otra persona: además del aviso dentro del CRM, le llega un email
+    // (también si quien la crea pide avisar por correo, p. ej. al asignar una medición)
+    if ((nueva.urgente || data.avisarEmail) && nueva.asignadoA && nueva.asignadoA !== currentUser?.id) {
+      const dest = toArray(usuarios).find((u) => u && u.id === nueva.asignadoA);
+      if (dest && dest.email) {
+        fetch("/.netlify/functions/enviar-email", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            destinatario: dest.email,
+            asunto: `${nueva.urgente ? "🚨 Tarea urgente" : "📋 Nueva tarea"}: ${nueva.titulo}`,
+            cuerpo: `Hola ${dest.nombre || ""},\n\n${nueva.asignadoPorNombre || "Alguien del equipo"} te ha asignado una tarea${nueva.urgente ? " URGENTE" : ""} en el CRM:\n\n${nueva.titulo}\n${nueva.descripcion ? `\n${nueva.descripcion}\n` : ""}\nFecha límite: ${nueva.fechaLimite}\n\nEntra en el CRM > Tareas para verla.`,
+            replyTo: currentUser?.email || "",
+          }),
+        }).catch(() => { /* el aviso dentro del CRM le llegará igualmente */ });
+      }
+    }
   };
 
   const marcarTareaHecha = (id) => {
@@ -3871,6 +3912,7 @@ export default function App() {
     else if (d.tipo === "pedido") openPedidoFromCalendar(d.id);
     else if (d.tipo === "presupuesto") { setModulo("presupuestos"); setPresupuestoDetailId(d.id); setPresupuestoView("detail"); }
     else if (d.tipo === "lead") { setModulo("leads"); setLeadDetailId(d.id); setLeadView("detail"); }
+    else if (d.tipo === "medicion") { setModulo("mediciones"); setMedicionDetailId(d.id); setMedicionView("detail"); }
   };
   const openIncidenciaFromCalendar = (id) => { setModulo("incidencias"); setIncidenciaDetailId(id); setIncidenciaView("detail"); };
   const cambiarFechaProyecto = (id, campo, nuevaFecha) => {
@@ -4046,6 +4088,7 @@ export default function App() {
       proyectosIds: proyectoId ? [proyectoId] : [], ...(proyectoId ? { importesPorProyecto: { [proyectoId]: t } } : {}),
       total: t, pagos: [], observaciones: observaciones || "", origen: "presupuesto", presupuestoId: pre.id, presupuestoNumero: pre.numero || "",
     };
+    { const fa = facturarADe(pre, presupuestos); if (fa) { nueva.facturarA = fa; if (fa.aOtro) nueva.observaciones = [nueva.observaciones, textoFacturarA(fa)].filter(Boolean).join("\n"); } }
     saveFacturas([nueva, ...facturas]);
     savePresupuestos(presupuestos.map((x) => (x.id === pre.id ? { ...x, proformas: [...toArray(x.proformas), { id: nueva.id, numero: nueva.numero, fecha: nueva.fecha, total: t }] } : x)));
     showToast(`Proforma ${nueva.numero} creada por ${money(t)} — la tienes en Facturas`);
@@ -4063,8 +4106,25 @@ export default function App() {
       observaciones: `Obra entregada${a.numero ? ` · albarán ${a.numero}` : ""}${a.firmaCliente ? ` firmado por ${a.firmaCliente.nombre} el ${new Date(a.firmaCliente.fecha).toLocaleDateString("es-ES")}` : ""}.${proyecto.importeUxcar && toArray(proyecto.importeUxcar.lineas).length ? `\n${toArray(proyecto.importeUxcar.lineas).map((x) => `${x.concepto}: ${x.uds} × ${x.precio.toFixed(2)} € = ${x.importe.toFixed(2)} €`).join("\n")}` : ""}`,
       origen: "entrega",
     };
+    { const fa = facturarADe(proyecto, presupuestos); if (fa) { nueva.facturarA = fa; if (fa.aOtro) nueva.observaciones = [nueva.observaciones, textoFacturarA(fa)].filter(Boolean).join(" "); } }
     saveFacturas([nueva, ...facturas.map((f) => (proformaViva(f) && toArray(f.proyectosIds).includes(proyecto.id) ? { ...f, convertidaFacturaId: nueva.id, convertidaNumero: nueva.numero } : f))]);
     showToast(`Factura ${nueva.numero} emitida por ${money(total)}`);
+  };
+  // Comisión del cliente intermediario (albañil...): se apunta cada pago en el presupuesto. Si se «descuenta de una factura», además
+  // se anota como pago de esa factura (forma «Compensación comisión») y baja lo que el cliente debe.
+  const pagarComision = (presId, { importe, fecha, forma, facturaId, nota }) => {
+    const imp = Math.round((parseFloat(importe) || 0) * 100) / 100;
+    if (imp <= 0) { showToast("El importe de la comisión tiene que ser mayor que 0", "error"); return false; }
+    const pre = presupuestos.find((x) => x.id === presId);
+    if (!pre) return false;
+    const f = fecha || new Date().toISOString().slice(0, 10);
+    const pagoId = uid();
+    savePresupuestos(presupuestos.map((x) => (x.id === presId ? { ...x, comisionPagos: [...toArray(x.comisionPagos), { id: pagoId, fecha: f, importe: imp, forma: forma || "Transferencia", facturaId: forma === "Descuento en factura" ? (facturaId || "") : "", nota: nota || "" }] } : x)));
+    if (forma === "Descuento en factura" && facturaId) {
+      saveFacturas(facturas.map((fa) => (fa.id === facturaId ? { ...fa, pagos: [...(fa.pagos || []), { id: "com-" + pagoId, importe: imp, fecha: f, formaPago: `Compensación comisión (ppto ${pre.numero || ""})` }] } : fa)));
+    }
+    showToast(`Comisión de ${money(imp)} anotada${forma === "Descuento en factura" ? " y descontada de la factura" : ""}`);
+    return true;
   };
   const descartarFacturacion = (proyectoId) => {
     updateProyectoInline(proyectoId, { facturacionDescartada: true });
@@ -4650,8 +4710,38 @@ export default function App() {
     const { password, ...resto } = data;
     if (data.id) {
       const actual = usuarios.find((u) => u.id === data.id);
-      saveUsuarios(usuarios.map((u) => (u.id === data.id ? { ...u, ...resto, email: actual ? actual.email : resto.email } : u)));
-      showToast("Usuario actualizado");
+      const emailNuevo = String(resto.email || "").trim().toLowerCase();
+      const emailViejo = String((actual && actual.email) || "").trim().toLowerCase();
+      if (!actual || !emailNuevo || emailNuevo === emailViejo) {
+        saveUsuarios(usuarios.map((u) => (u.id === data.id ? { ...u, ...resto, email: actual ? actual.email : resto.email } : u)));
+        showToast("Usuario actualizado");
+        return true;
+      }
+      // Cambio de correo: el correo es también el de acceso, así que se crea la cuenta de acceso con el correo nuevo
+      // (el mismo usuario del CRM: conserva sus tareas, permisos y datos) y se le manda un correo para poner contraseña.
+      if (currentUser && data.id === currentUser.id) { showToast("Tu propio correo cámbialo desde otro usuario administrador.", "error"); return false; }
+      if (usuarios.some((u) => u.id !== data.id && String(u.email || "").toLowerCase() === emailNuevo)) { showToast("Ya existe un usuario con ese email", "error"); return false; }
+      let nuevoUid = null;
+      try {
+        const pwTemporal = uid() + uid() + "Aa1";
+        const cred = await createUserWithEmailAndPassword(fbAuthAltas, emailNuevo, pwTemporal);
+        nuevoUid = cred.user.uid;
+        await signOut(fbAuthAltas).catch(() => {});
+      } catch (err) {
+        if (err && err.code === "auth/email-already-in-use") {
+          const snap = await fbGet(ref(fbDb, `authCuentas/${emailKey(emailNuevo)}`)).catch(() => null);
+          if (snap && snap.exists()) nuevoUid = snap.val();
+          else { showToast("Ese email ya tiene una cuenta de acceso creada por otra vía. Usa otro email.", "error"); return false; }
+        } else { showToast(traducirErrorAuth(err), "error"); return false; }
+      }
+      try {
+        await fbSet(ref(fbDb, `equipo/${nuevoUid}`), true);
+        await fbSet(ref(fbDb, `authCuentas/${emailKey(emailNuevo)}`), nuevoUid);
+        if (actual.authUid && actual.authUid !== nuevoUid) await fbSet(ref(fbDb, `equipo/${actual.authUid}`), null).catch(() => {});
+      } catch (e) { showToast("No se pudo guardar el permiso de acceso: " + e.message, "error"); return false; }
+      saveUsuarios(usuarios.map((u) => (u.id === data.id ? { ...u, ...resto, email: emailNuevo, authUid: nuevoUid } : u)));
+      sendPasswordResetEmail(fbAuth, emailNuevo).catch(() => {});
+      showToast(`Correo cambiado a ${emailNuevo}. Le ha llegado un correo para poner su contraseña.`);
       return true;
     }
     const email = (data.email || "").trim().toLowerCase();
@@ -6270,6 +6360,20 @@ export default function App() {
       return n;
     })]);
   }, [cfgTareasAuto, presupuestos, pedidos, tareas, loading, currentUser?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [tareasVistasTs, setTareasVistasTs] = useState(0); // hasta cuándo ha visto cada persona sus tareas nuevas (se guarda en este navegador)
+  useEffect(() => {
+    if (!currentUser) return;
+    const k = `tareasVistas_${currentUser.id}`;
+    let v = 0;
+    try { v = Number(localStorage.getItem(k)) || 0; if (!v) { v = Date.now(); localStorage.setItem(k, String(v)); } } catch (e) { v = Date.now(); }
+    setTareasVistasTs(v);
+  }, [currentUser && currentUser.id]);
+  const marcarTareasVistas = () => {
+    const ahora = Date.now();
+    try { if (currentUser) localStorage.setItem(`tareasVistas_${currentUser.id}`, String(ahora)); } catch (e) { /* nada */ }
+    setTareasVistasTs(ahora);
+  };
+  useEffect(() => { if (modulo === "tareas" && currentUser) marcarTareasVistas(); }, [modulo, tareas.length]);
   const [nuevaTareaAbierta, setNuevaTareaAbierta] = useState(false); // «+ Nueva tarea» directa (barra lateral y módulo Tareas)
   const misTareasPendientes = tareas.filter((t) =>
     (t.asignadoA === currentUser?.id && t.estado === "Pendiente") ||
@@ -6881,6 +6985,22 @@ export default function App() {
               Tienes {incidenciasAbiertas.length} incidencia{incidenciasAbiertas.length === 1 ? "" : "s"} sin resolver
               {incidenciasAntiguas.length > 0 && ` — ${incidenciasAntiguas.length} lleva${incidenciasAntiguas.length === 1 ? "" : "n"} más de 7 días abierta${incidenciasAntiguas.length === 1 ? "" : "s"}`}
               . Toca para verlas →
+            </button>
+          );
+        })()}
+        {(() => {
+          // TAREAS NUEVAS: las que otra persona te ha asignado desde la última vez que miraste Tareas (las urgentes, en rojo)
+          if (!currentUser || modulo === "tareas" || !tieneAcceso("tareas") || !tareasVistasTs) return null;
+          const nuevas = tareas.filter((t) => t.asignadoA === currentUser.id && t.estado === "Pendiente" && !t.automatica && t.asignadoPor && t.asignadoPor !== currentUser.id && (t.fechaCreacion || 0) > tareasVistasTs);
+          if (!nuevas.length) return null;
+          const urg = nuevas.filter((t) => t.urgente).length;
+          return (
+            <button
+              onClick={() => { tareasFiltroInicial.actual = null; marcarTareasVistas(); setModulo("tareas"); }}
+              className={`w-full flex items-center gap-2 px-6 py-2.5 text-sm font-semibold text-left transition ${urg ? "bg-rose-100 text-rose-800 hover:bg-rose-200" : "bg-emerald-100 text-emerald-800 hover:bg-emerald-200"}`}
+            >
+              <ClipboardList size={15} />
+              {urg > 0 ? "🚨 " : ""}Tienes {nuevas.length} tarea{nuevas.length === 1 ? "" : "s"} nueva{nuevas.length === 1 ? "" : "s"}{urg > 0 ? ` (${urg} urgente${urg === 1 ? "" : "s"})` : ""}: {nuevas.slice(0, 2).map((t) => t.titulo).join(" · ")}{nuevas.length > 2 ? "…" : ""}. Toca para verlas →
             </button>
           );
         })()}
@@ -7620,6 +7740,7 @@ export default function App() {
             onRemovePago={removePago}
             nextNumero={nextNumeroFactura}
             onEmitirPendiente={emitirFacturaPendiente}
+            onPagarComision={pagarComision}
             onDescartarPendiente={descartarFacturacion}
             onJuntarProformas={juntarProformas}
           />
@@ -7698,6 +7819,7 @@ export default function App() {
             detailId={medicionDetailId}
             setDetailId={setMedicionDetailId}
             onUpsert={upsertMedicion}
+            usuarios={usuarios}
             onDelete={deleteMedicion}
             incidencias={incidencias}
             onUpsertIncidencia={upsertIncidencia}
@@ -8719,12 +8841,12 @@ function ClienteForm({ initial, clientes, onCancel, onSave, prefill, onClearPref
     initial || (prefill ? {
       id: null, nombre: prefill.nombre || "", codigo: "", tipo: prefill.tipo || "Cliente", cif: "", direccion: "", direccionFiscal: "",
       provincia: "", provinciaManual: "", pueblo: "", cp: prefill.cp || "", email: prefill.email || "", movil: prefill.movil || "", observaciones: "",
-      primerPago: false, formaPago: "Contado", limiteCredito: "", tipoTarifa: "",
+      primerPago: false, formaPago: "Contado", limiteCredito: "", tipoTarifa: "", ivaPct: "21",
       portalActivo: false, portalPassword: "", leadOrigenId: prefill.leadOrigenId || null,
     } : {
       id: null, nombre: "", codigo: "", tipo: "Cliente", cif: "", direccion: "", direccionFiscal: "",
       provincia: "", provinciaManual: "", pueblo: "", cp: "", email: "", movil: "", observaciones: "",
-      primerPago: false, formaPago: "Contado", limiteCredito: "", tipoTarifa: "",
+      primerPago: false, formaPago: "Contado", limiteCredito: "", tipoTarifa: "", ivaPct: "21",
       portalActivo: false, portalPassword: "",
     })
   );
@@ -8851,6 +8973,14 @@ function ClienteForm({ initial, clientes, onCancel, onSave, prefill, onClearPref
           </Field>
         </div>
         <div className="grid grid-cols-2 gap-4 items-end">
+          <Field label="IVA a repercutirle">
+            <Select value={String(f.ivaPct ?? "21")} onChange={set("ivaPct")}>
+              <option value="21">IVA 21 %</option>
+              <option value="10">IVA 10 %</option>
+              <option value="0">IVA 0 % (sin IVA)</option>
+            </Select>
+            <p className="text-xs text-slate-400 mt-1">Se pone solo en sus presupuestos nuevos (se puede cambiar en cada uno).</p>
+          </Field>
           <Field label="Forma de pago">
             <Select value={f.formaPago} onChange={set("formaPago")}>
               {FORMA_PAGO.map((t) => <option key={t}>{t}</option>)}
@@ -29130,7 +29260,7 @@ function TechosMedicion({ medicionId }) {
   );
 }
 
-function MedicionesModulo({ mediciones, view, setView, editId, setEditId, detailId, setDetailId, onUpsert, onDelete, incidencias, onUpsertIncidencia, onPasarAPresupuesto }) {
+function MedicionesModulo({ mediciones, view, setView, editId, setEditId, detailId, setDetailId, onUpsert, usuarios, onDelete, incidencias, onUpsertIncidencia, onPasarAPresupuesto }) {
   const [q, setQ] = useState("");
   const [zonaMed, setZonaMed] = useState(uxcNav.id ? (uxcNav.propia ? "propia" : "uxcar") : "normal"); // "normal" | "uxcar" (Aena) | "propia"
   const [uxcTodas, setUxcTodas] = useState([]); // mediciones de Uxcar y propias: salen también en la lista general
@@ -29147,6 +29277,7 @@ function MedicionesModulo({ mediciones, view, setView, editId, setEditId, detail
     return (
       <MedicionForm
         initial={editing}
+        usuarios={usuarios}
         onCancel={() => setView(editId ? "detail" : "list")}
         onSave={(data) => { onUpsert(data); setDetailId(data.id); setView("detail"); }}
       />
@@ -29161,6 +29292,7 @@ function MedicionesModulo({ mediciones, view, setView, editId, setEditId, detail
         medicion={medicion}
         onBack={() => setView("list")}
         onEdit={() => { setEditId(medicion.id); setView("form"); }}
+        onActualizar={(patch) => onUpsert({ id: medicion.id, ...patch })}
         onDelete={() => { onDelete(medicion.id); setView("list"); }}
         incidencias={incidencias}
         onUpsertIncidencia={onUpsertIncidencia}
@@ -31137,19 +31269,107 @@ function UxcExpediente({ exp, onBack }) {
   );
 }
 
-function MedicionForm({ initial, onCancel, onSave }) {
+// Documentos, fotos y vídeos de una medición: se suben a Storage (como los de pedidos y proyectos) y quedan guardados en la medición.
+const MED_ARCH_MAX_MB = 150;
+const medEsImagen = (d) => /^image\//.test(d.tipo || "") || /\.(jpe?g|png|webp|heic|gif)$/i.test(d.nombre || "");
+const medEsVideo = (d) => /^video\//.test(d.tipo || "") || /\.(mp4|mov|m4v|webm|avi|3gp)$/i.test(d.nombre || "");
+function ArchivosMedicion({ archivos, onChange, carpeta }) {
+  const [subiendo, setSubiendo] = useState("");
+  const [error, setError] = useState("");
+  const inputRef = useRef(null);
+  const docs = toArray(archivos);
+  const subir = async (lista) => {
+    const files = [...(lista || [])];
+    if (!files.length) return;
+    setError(""); const nuevos = []; const fallos = [];
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      if (file.size > MED_ARCH_MAX_MB * 1024 * 1024) { fallos.push(`«${file.name}» pesa más de ${MED_ARCH_MAX_MB} MB`); continue; }
+      setSubiendo(`Subiendo ${i + 1} de ${files.length}: ${file.name}…`);
+      try {
+        const url = await subirArchivoAStorage(file, carpeta);
+        nuevos.push({ id: uid(), nombre: file.name, url, tipo: file.type || "", subidoEn: Date.now() });
+      } catch (e) { fallos.push(`«${file.name}» no se pudo subir`); }
+    }
+    setSubiendo("");
+    if (nuevos.length) onChange(JSON.parse(JSON.stringify([...docs, ...nuevos])));
+    if (fallos.length) setError(fallos.join(" · "));
+  };
+  const quitar = (d) => { if (window.confirm(`¿Quitar «${d.nombre}» de la medición?`)) onChange(JSON.parse(JSON.stringify(docs.filter((x) => x.id !== d.id)))); };
+  const fotos = docs.filter(medEsImagen), videos = docs.filter(medEsVideo), otros = docs.filter((d) => !medEsImagen(d) && !medEsVideo(d));
+  const Quitar = ({ d }) => <button type="button" onClick={() => quitar(d)} className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-600 text-white text-xs leading-5" title="Quitar">×</button>;
+  return (
+    <div className="border border-slate-200 rounded-md p-3 bg-white">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <span className="text-[11px] font-semibold tracking-wide uppercase text-slate-500">📎 Documentos, fotos y vídeos</span>
+        <button type="button" onClick={() => inputRef.current?.click()} disabled={!!subiendo}
+          className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 border border-slate-300 px-2.5 py-1.5 rounded-md hover:bg-slate-50 disabled:opacity-60">
+          {subiendo ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />} {subiendo ? "Subiendo…" : "Añadir archivos"}
+        </button>
+        <input ref={inputRef} type="file" multiple className="hidden"
+          accept="image/*,video/*,.pdf,.xls,.xlsx,.csv,.doc,.docx,.odt,.ods,.txt,.dwg,.dxf"
+          onChange={(e) => { subir(e.target.files); e.target.value = ""; }} />
+      </div>
+      {subiendo && <p className="text-xs text-sky-700 font-semibold mb-2">{subiendo} No cierres esta pantalla hasta que termine.</p>}
+      {fotos.length > 0 && (
+        <div className="flex flex-wrap gap-2 mb-2">
+          {fotos.map((d) => (
+            <div key={d.id} className="relative">
+              <a href={d.url} target="_blank" rel="noreferrer" title={d.nombre}><img src={d.url} alt={d.nombre} loading="lazy" className="w-24 h-20 object-cover rounded border border-slate-200" /></a>
+              <Quitar d={d} />
+            </div>
+          ))}
+        </div>
+      )}
+      {videos.length > 0 && (
+        <div className="flex flex-wrap gap-2 mb-2">
+          {videos.map((d) => (
+            <div key={d.id} className="relative w-56">
+              <video src={d.url} controls preload="metadata" className="w-56 rounded border border-slate-200 bg-black" />
+              <div className="text-[11px] text-slate-500 truncate" title={d.nombre}>{d.nombre}</div>
+              <Quitar d={d} />
+            </div>
+          ))}
+        </div>
+      )}
+      {otros.map((d) => (
+        <div key={d.id} className="flex items-center gap-2 text-sm py-0.5">
+          <FileText size={14} className="text-slate-400 shrink-0" />
+          <a href={d.url} target="_blank" rel="noreferrer" className="text-[#2E8B57] hover:underline truncate">{d.nombre}</a>
+          {fechaDoc(d) && <span className="text-[11px] text-slate-400 shrink-0">{fechaDoc(d)}</span>}
+          <button type="button" onClick={() => quitar(d)} className="text-slate-300 hover:text-rose-500 shrink-0" title="Quitar"><X size={14} /></button>
+        </div>
+      ))}
+      {!docs.length && !subiendo && <p className="text-xs text-slate-400">Sin archivos. Puedes guardar aquí planos, PDF, fotos y vídeos de la visita (hasta {MED_ARCH_MAX_MB} MB cada uno).</p>}
+      {error && <p className="text-xs text-rose-600 font-semibold mt-1">⚠ {error}</p>}
+    </div>
+  );
+}
+
+function MedicionForm({ initial, onCancel, onSave, usuarios }) {
   const [f, setF] = useState(
     initial || { id: null, clienteNombre: "", direccion: "", fecha: new Date().toISOString().slice(0, 10), notas: "" }
   );
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const [errorMsg, setErrorMsg] = useState("");
+  // «Mandar como tarea»: casilla + a quién + para qué día. Al guardar crea la tarea en Tareas y le avisa por correo.
+  const idNuevoRef = useRef(uid()); // para la carpeta de archivos de una medición que aún no tiene id
+  const [conTarea, setConTarea] = useState(false);
+  const [avisoWhatsapp, setAvisoWhatsapp] = useState(true);
+  const [tareaPara, setTareaPara] = useState("");
+  // Plazo: se cuenta desde el día que nos avisan (fecha de aviso) y por defecto son 3 días; se puede cambiar a mano.
+  const sumar3 = (d) => { if (!d) return ""; const x = new Date(`${d}T12:00:00`); x.setDate(x.getDate() + 3); return x.toLocaleDateString("sv-SE"); };
+  const [limiteManual, setLimiteManual] = useState(!!(initial && initial.fechaLimite));
+  const cambiarAviso = (e) => { const v = e.target.value; setF((prev) => ({ ...prev, fecha: v, ...(limiteManual ? {} : { fechaLimite: sumar3(v) }) })); };
+  useEffect(() => { if (!f.fechaLimite && f.fecha) setF((prev) => ({ ...prev, fechaLimite: sumar3(prev.fecha) })); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const submit = (e) => {
     if (e && e.preventDefault) e.preventDefault();
     if (!f.clienteNombre.trim()) { setErrorMsg("Falta el nombre del cliente (es obligatorio)."); return; }
     if (!f.fecha) { setErrorMsg("Falta la fecha (es obligatoria)."); return; }
+    if (conTarea && !tareaPara) { setErrorMsg("Has marcado «Mandar como tarea»: elige a quién se la mandas."); return; }
     setErrorMsg("");
-    onSave({ ...f, id: f.id || uid() });
+    onSave({ ...f, id: f.id || idNuevoRef.current, ...(conTarea && tareaPara ? { _tarea: { para: tareaPara, whatsapp: avisoWhatsapp } } : {}) });
   };
 
   return (
@@ -31174,12 +31394,45 @@ function MedicionForm({ initial, onCancel, onSave }) {
           <TextInput value={f.direccion} onChange={set("direccion")} placeholder="Dirección donde se mide" />
         </Field>
           <Field label="📍 Ubicación (Google Maps)"><CampoUbicacion valor={f.ubicacionMaps} onChange={(v) => setF((prev) => ({ ...prev, ubicacionMaps: v }))} direccion={f.direccion} /></Field>
-        <Field label="Fecha" required>
-          <TextInput type="date" value={f.fecha} onChange={set("fecha")} />
-        </Field>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="Fecha de aviso" required>
+            <TextInput type="date" value={f.fecha || ""} onChange={cambiarAviso} />
+          </Field>
+          <Field label="Visita estimada">
+            <TextInput type="date" value={f.fechaVisita || ""} onChange={set("fechaVisita")} />
+          </Field>
+          <Field label="Fecha límite">
+            <TextInput type="date" value={f.fechaLimite || ""} onChange={(e) => { setLimiteManual(true); setF((prev) => ({ ...prev, fechaLimite: e.target.value })); }} />
+          </Field>
+          <p className="sm:col-span-3 text-[11px] text-slate-500">La fecha límite sale sola: 3 días desde el día que nos avisan. Si se pasa sin hacerse, el CRM avisa (en Tareas, como vencida) a quien la tenga asignada y a quien revisa las tareas del equipo.</p>
+        </div>
         <Field label="Notas">
           <TextArea value={f.notas} onChange={set("notas")} rows={3} placeholder="Cualquier apunte general de la visita" />
         </Field>
+        <ArchivosMedicion archivos={f.archivos} onChange={(l) => setF((prev) => ({ ...prev, archivos: l }))} carpeta={`mediciones/${f.id || idNuevoRef.current}`} />
+        <div className="border border-emerald-200 bg-emerald-50/50 rounded-md p-3 space-y-3">
+          <label className="flex items-center gap-2 text-sm font-semibold text-slate-700 cursor-pointer">
+            <input type="checkbox" checked={conTarea} onChange={(e) => setConTarea(e.target.checked)} className="w-4 h-4 accent-[#2E8B57]" />
+            Mandar esta medición como tarea
+          </label>
+          {conTarea && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <Field label="¿A quién se la mandas?" required>
+                  <Select value={tareaPara} onChange={(e) => setTareaPara(e.target.value)}>
+                    <option value="">Elige a una persona…</option>
+                    {opcionesAsignarTrabajo(usuarios)}
+                  </Select>
+                </Field>
+              </div>
+              <label className="sm:col-span-3 flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+                <input type="checkbox" checked={avisoWhatsapp} onChange={(e) => setAvisoWhatsapp(e.target.checked)} className="w-4 h-4 accent-[#2E8B57]" />
+                Avisar también por WhatsApp (se abre el chat con el mensaje listo; solo das a enviar)
+              </label>
+              <p className="sm:col-span-3 text-[11px] text-slate-500">Al guardar se crea la tarea en Tareas (le sale con aviso en el CRM), con la fecha límite de arriba, y le llega un correo con la dirección, la ubicación, la visita estimada y las notas.</p>
+            </div>
+          )}
+        </div>
         <div className="flex gap-3 pt-2">
           <button type="button" onClick={onCancel} className="px-4 py-2 rounded-md border border-slate-300 text-sm font-semibold text-slate-600">Cancelar</button>
           <button type="submit" style={{ backgroundColor: "#2E8B57", color: "#ffffff" }} className="px-4 py-2 rounded-md text-sm font-semibold">Guardar</button>
@@ -31189,7 +31442,7 @@ function MedicionForm({ initial, onCancel, onSave }) {
   );
 }
 
-function MedicionDetail({ medicion, onBack, onEdit, onDelete, incidencias, onUpsertIncidencia, onPasarAPresupuesto }) {
+function MedicionDetail({ medicion, onBack, onEdit, onActualizar, onDelete, incidencias, onUpsertIncidencia, onPasarAPresupuesto }) {
   return (
     <div className="p-8 max-w-5xl overflow-x-hidden">
       <button onClick={onBack} className="flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800 mb-5"><ChevronLeft size={16} /> Volver</button>
@@ -31198,6 +31451,7 @@ function MedicionDetail({ medicion, onBack, onEdit, onDelete, incidencias, onUps
         <div>
           <h1 className="font-display text-2xl font-extrabold text-slate-900">{medicion.clienteNombre}</h1>
           <p className="text-sm text-slate-500 mt-1">{medicion.direccion || "Sin dirección"} · {medicion.fecha || "—"}{medicion.ubicacionMaps ? <> · <a href={urlMapsDe(medicion.ubicacionMaps)} target="_blank" rel="noreferrer" className="text-sky-700 underline font-semibold">📍 Ver en Maps</a></> : null}</p>
+          {(medicion.fechaVisita || medicion.fechaLimite) && <p className="text-sm text-slate-500 mt-1">{medicion.fechaVisita ? `Visita estimada: ${fmtDate(medicion.fechaVisita)}` : ""}{medicion.fechaVisita && medicion.fechaLimite ? " · " : ""}{medicion.fechaLimite ? <span className={!medicion.presupuestoCreado && medicion.fechaLimite < new Date().toLocaleDateString("sv-SE") ? "text-rose-600 font-semibold" : ""}>Límite: {fmtDate(medicion.fechaLimite)}</span> : null}</p>}
           {medicion.notas && <p className="text-sm text-slate-500 mt-1">{medicion.notas}</p>}
         </div>
         <div className="flex gap-2">
@@ -31211,6 +31465,10 @@ function MedicionDetail({ medicion, onBack, onEdit, onDelete, incidencias, onUps
           ✓ Esta medición ya se pasó a presupuesto. Si mides algo más, puedes volver a pasarla a presupuesto cuando quieras.
         </div>
       )}
+
+      <div className="mb-6 max-w-3xl">
+        <ArchivosMedicion archivos={medicion.archivos} onChange={(l) => onActualizar({ archivos: l })} carpeta={`mediciones/${medicion.id}`} />
+      </div>
 
       <ControlElementosPorVivienda
         basePath={`mediciones/${medicion.id}/detalle`}
@@ -31423,6 +31681,7 @@ function CrearTareaModal({ mensaje, usuarios, currentUser, salaId, salaNombre, o
   const [descripcion, setDescripcion] = useState(mensaje ? String(mensaje.texto || "") : "");
   const [fechaLimite, setFechaLimite] = useState("");
   const [requiereConfirmacion, setRequiereConfirmacion] = useState(true);
+  const [urgente, setUrgente] = useState(false);
   const [error, setError] = useState("");
 
   const candidatos = puedeAOtros
@@ -31440,6 +31699,7 @@ function CrearTareaModal({ mensaje, usuarios, currentUser, salaId, salaNombre, o
       asignadoA,
       asignadoANombre: usuario ? `${usuario.nombre} ${usuario.apellidos || ""}`.trim() : "",
       requiereConfirmacion,
+      urgente,
       fechaLimite,
       salaId: salaId || null,
       salaNombre: salaNombre || "",
@@ -31467,6 +31727,10 @@ function CrearTareaModal({ mensaje, usuarios, currentUser, salaId, salaNombre, o
           <Field label="Fecha límite" required>
             <TextInput type="date" value={fechaLimite} onChange={(e) => setFechaLimite(e.target.value)} />
           </Field>
+          <label className="flex items-center gap-2 text-sm font-semibold text-rose-700">
+            <input type="checkbox" checked={urgente} onChange={(e) => setUrgente(e.target.checked)} />
+            🚨 Urgente (le llega también un email a la persona)
+          </label>
           <label className="flex items-center gap-2 text-sm text-slate-600">
             <input type="checkbox" checked={requiereConfirmacion} onChange={(e) => setRequiereConfirmacion(e.target.checked)} />
             Pedir confirmación cuando la marque como hecha (si no, se da por completada directamente)
@@ -33572,7 +33836,86 @@ function JuntarProformas({ facturas, clientes, onJuntar }) {
   );
 }
 
-function PendientesFacturar({ proyectos, facturas, clientes, onEmitir, onDescartar }) {
+// COMISIONES A PAGAR a los clientes intermediarios (p. ej. el albañil que trae la obra): comisión % × importe sin IVA del presupuesto aceptado.
+const comisionDeVenta = (pre) => Math.round((parseFloat(pre && pre.importe) || 0) * (parseFloat(pre && pre.comisionPct) || 0)) / 100;
+const comisionPagadaDe = (pre) => Math.round(toArray(pre && pre.comisionPagos).reduce((t, x) => t + (parseFloat(x.importe) || 0), 0) * 100) / 100;
+function ComisionesPorPagar({ presupuestos, facturas, clientes, onPagar }) {
+  const [abierto, setAbierto] = useEstadoLocal("crm_fac_com_abierto", true);
+  const [form, setForm] = useState(null); // { id, importe, fecha, forma, facturaId, nota }
+  const lista = toArray(presupuestos).filter((x) => x && parseFloat(x.comisionPct) > 0 && parseFloat(x.importe) > 0 && (x.estado === "Aceptado" || x.proyectoCreadoId));
+  const pendientes = lista.map((x) => ({ x, deb: comisionDeVenta(x), pag: comisionPagadaDe(x) })).map((r) => ({ ...r, pend: Math.round((r.deb - r.pag) * 100) / 100 })).filter((r) => r.pend > 0.009);
+  if (!pendientes.length) return null;
+  const total = pendientes.reduce((t, r) => t + r.pend, 0);
+  const facturasDe = (x) => { const c = toArray(clientes).find((k) => String(k.nombre || "").trim().toLowerCase() === String(x.clienteNombre || "").trim().toLowerCase()); return toArray(facturas).filter((f) => c && f.clienteId === c.id && !f.anulada); };
+  return (
+    <div className="mb-6 border-2 border-violet-300 bg-violet-50 rounded-lg p-4">
+      <button type="button" onClick={() => setAbierto(!abierto)} className="w-full text-left">
+        <div className="font-bold text-violet-900 mb-1">{abierto ? "▼" : "▶"} Comisiones por pagar ({pendientes.length}) · {money(total)}</div>
+        <p className="text-xs text-violet-800 mb-2">Comisión de los clientes que traen la obra. Anota cada pago aquí: queda en el presupuesto y, si lo descuentas de una factura suya, baja lo que te debe.</p>
+      </button>
+      {abierto && <div className="space-y-2">
+        {pendientes.map(({ x, deb, pag, pend }) => (
+          <div key={x.id} className="bg-white border border-violet-200 rounded-md p-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex-1 min-w-[220px]">
+                <div className="font-semibold text-slate-800 text-sm">{x.clienteNombre} · ppto {x.numero}{x.referencia ? ` — ${x.referencia}` : ""}</div>
+                <div className="text-xs text-slate-500">Comisión {x.comisionPct} % de {money(x.importe)} = {money(deb)} · Pagado {money(pag)} · <b className="text-slate-800">Falta {money(pend)}</b>{x.comisionNota ? ` · ${x.comisionNota}` : ""}</div>
+              </div>
+              <button type="button" onClick={() => setForm(form && form.id === x.id ? null : { id: x.id, importe: String(pend), fecha: new Date().toISOString().slice(0, 10), forma: "Transferencia", facturaId: "", nota: "" })} className="text-sm font-semibold px-3 py-1.5 rounded-md border border-violet-400 text-violet-800 hover:bg-violet-100">Registrar pago</button>
+            </div>
+            {form && form.id === x.id && (
+              <div className="mt-3 flex flex-wrap items-end gap-2 border-t border-violet-100 pt-3">
+                <label className="text-xs font-semibold text-slate-500">Importe<TextInput type="number" step="0.01" value={form.importe} onChange={(e) => setForm({ ...form, importe: e.target.value })} className="w-28" /></label>
+                <label className="text-xs font-semibold text-slate-500">Fecha<TextInput type="date" value={form.fecha} onChange={(e) => setForm({ ...form, fecha: e.target.value })} /></label>
+                <label className="text-xs font-semibold text-slate-500">Cómo
+                  <Select value={form.forma} onChange={(e) => setForm({ ...form, forma: e.target.value, facturaId: "" })}>
+                    <option>Transferencia</option><option>Efectivo</option><option>Descuento en factura</option>
+                  </Select>
+                </label>
+                {form.forma === "Descuento en factura" && (
+                  <label className="text-xs font-semibold text-slate-500">Factura
+                    <Select value={form.facturaId} onChange={(e) => setForm({ ...form, facturaId: e.target.value })}>
+                      <option value="">Elige la factura...</option>
+                      {facturasDe(x).map((f) => <option key={f.id} value={f.id}>{f.numero} · {money(f.total)}</option>)}
+                    </Select>
+                  </label>
+                )}
+                <label className="text-xs font-semibold text-slate-500">Nota<TextInput value={form.nota} onChange={(e) => setForm({ ...form, nota: e.target.value })} placeholder="Opcional" /></label>
+                <button type="button" onClick={() => { if (form.forma === "Descuento en factura" && !form.facturaId) { alert("Elige de qué factura se descuenta."); return; } if (onPagar(x.id, form)) setForm(null); }} style={{ backgroundColor: "#2E8B57", color: "#ffffff" }} className="text-sm font-semibold px-3 py-2 rounded-md">Anotar pago</button>
+              </div>
+            )}
+            {toArray(x.comisionPagos).length > 0 && <div className="mt-2 text-xs text-slate-500">{toArray(x.comisionPagos).map((c) => `${fmtDate(c.fecha)}: ${money(c.importe)} (${c.forma})`).join(" · ")}</div>}
+          </div>
+        ))}
+      </div>}
+    </div>
+  );
+}
+// A NOMBRE DE QUIÉN SE FACTURA: si en el presupuesto se marcó «la factura va a otra persona» (p. ej. el cliente es un albañil y paga el
+// cliente final), el de facturación lo ve en Pendiente de facturar, en la factura y al crearla. Sirve con un presupuesto, una obra o una factura.
+const facturarADe = (ref, presupuestos = [], proyectos = []) => {
+  if (!ref) return null;
+  const pres = toArray(presupuestos);
+  let pre = null;
+  if (ref.facturaAOtro !== undefined || ref.comisionPct !== undefined) pre = ref; // es el propio presupuesto
+  else if (ref.presupuestoId) pre = pres.find((x) => x && x.id === ref.presupuestoId) || null;
+  if (!pre && ref.facturarA) return ref.facturarA; // factura con los datos ya copiados
+  if (!pre && Array.isArray(ref.proyectosIds)) { for (const pid of ref.proyectosIds) { pre = pres.find((x) => x && (x.proyectoCreadoId === pid || x.proyectoId === pid) && (x.facturaAOtro || parseFloat(x.comisionPct) > 0)) || null; if (pre) break; } }
+  if (!pre && ref.id && !ref.tipo) pre = pres.find((x) => x && (x.proyectoCreadoId === ref.id || (ref.presupuestoNumero && String(x.numero) === String(ref.presupuestoNumero)) || x.proyectoId === ref.id)) || null;
+  if (!pre || !(pre.facturaAOtro || parseFloat(pre.comisionPct) > 0)) return null;
+  return { aOtro: !!pre.facturaAOtro, nombre: pre.factNombre || "", nif: pre.factNif || "", direccion: pre.factDireccion || "", email: pre.factEmail || "", telefono: pre.factTelefono || "", comisionPct: parseFloat(pre.comisionPct) || 0, comisionNota: pre.comisionNota || "", comisionImporte: (parseFloat(pre.importe) || 0) * (parseFloat(pre.comisionPct) || 0) / 100, comisionPagada: toArray(pre.comisionPagos).reduce((t, x) => t + (parseFloat(x.importe) || 0), 0), clienteNombre: pre.clienteNombre || "", presupuesto: pre.numero || "" };
+};
+const textoFacturarA = (d) => d ? [d.aOtro ? `FACTURAR A: ${[d.nombre, d.nif && `NIF ${d.nif}`, d.direccion, d.email, d.telefono].filter(Boolean).join(" · ") || "otra persona (datos sin rellenar en el presupuesto)"}` : "", d.comisionPct > 0 ? `Comisión ${d.comisionPct} % para ${d.clienteNombre || "el cliente"}${d.comisionNota ? ` (${d.comisionNota})` : ""}` : ""].filter(Boolean).join(". ") : "";
+function AvisoFacturarA({ datos, className = "" }) {
+  if (!datos) return null;
+  return (
+    <div className={`rounded-md border-2 border-rose-300 bg-rose-50 px-3 py-2 text-sm text-rose-900 ${className}`}>
+      {datos.aOtro && <div><b>💶 Factura a nombre de: {datos.nombre || "otra persona"}</b>{datos.nif ? ` · NIF ${datos.nif}` : ""}{datos.direccion ? ` · ${datos.direccion}` : ""}{datos.email ? ` · ${datos.email}` : ""}{datos.telefono ? ` · ${datos.telefono}` : ""}<span className="block text-xs text-rose-700">No se factura a {datos.clienteNombre || "el cliente del presupuesto"}: él es el cliente del presupuesto {datos.presupuesto}, pero paga esta otra persona.</span></div>}
+      {datos.comisionPct > 0 && <div className="text-xs mt-0.5"><b>Comisión {datos.comisionPct} %</b> para {datos.clienteNombre || "el cliente"}{datos.comisionImporte > 0 ? ` = ${money(datos.comisionImporte)}${datos.comisionPagada > 0 ? ` (ya pagado ${money(datos.comisionPagada)})` : " (sin pagar todavía)"}` : ""}{datos.comisionNota ? ` · ${datos.comisionNota}` : ""}</div>}
+    </div>
+  );
+}
+function PendientesFacturar({ proyectos, facturas, clientes, presupuestos = [], onEmitir, onDescartar }) {
   const lista0 = pendientesDeFacturar(proyectos, facturas);
   const [importes, setImportes] = useState({});
   const [qPe, setQPe] = useState(""); const [abiertoPe, setAbiertoPe] = useEstadoLocal("crm_fac_pe_abierto", true); const [cliAbPe, setCliAbPe] = useState({});
@@ -33611,6 +33954,7 @@ function PendientesFacturar({ proyectos, facturas, clientes, onEmitir, onDescart
                 <div className="text-xs text-slate-500">{(clienteDe(p) || {}).nombre || "Sin cliente"} · Entregado {a.firmaCliente ? new Date(a.firmaCliente.fecha).toLocaleDateString("es-ES") : fmtDate(p.fechaEntregado) || ""}{a.numero ? ` · Albarán ${a.numero}` : ""}</div>
                 <div className="text-xs text-slate-500 mt-0.5">Presupuesto {money(presu)} · Ya facturado {money(ya)} · <b className="text-slate-800">Falta {money(pend)}</b></div>
                 {!p.clienteId && <div className="text-xs text-rose-600 font-semibold mt-0.5">Esta obra no tiene cliente: ponlo en el proyecto antes de facturar.</div>}
+                <AvisoFacturarA datos={facturarADe(p, presupuestos)} className="mt-1.5" />
               </div>
               <div className="flex items-center gap-2">
                 <TextInput type="number" step="0.01" value={valor} onChange={(e) => setImportes({ ...importes, [p.id]: e.target.value })} className="w-28 text-right" />
@@ -33628,7 +33972,7 @@ function PendientesFacturar({ proyectos, facturas, clientes, onEmitir, onDescart
   );
 }
 
-function FacturasModulo({ prefill = null, onClearPrefill = null, presupuestosTodos = [], facturas, clientes, proyectos, view, setView, editId, setEditId, detailId, setDetailId, onUpsert, onDelete, onAddPago, onRemovePago, nextNumero, isAdmin, onEmitirPendiente, onDescartarPendiente, onJuntarProformas }) {
+function FacturasModulo({ prefill = null, onClearPrefill = null, presupuestosTodos = [], facturas, clientes, proyectos, view, setView, editId, setEditId, detailId, setDetailId, onUpsert, onDelete, onAddPago, onRemovePago, nextNumero, isAdmin, onEmitirPendiente, onDescartarPendiente, onJuntarProformas, onPagarComision }) {
   const [q, setQ] = useState("");
   const [tipo, setTipo] = useState("");
   const [estado, setEstado] = useState("");
@@ -33670,6 +34014,7 @@ function FacturasModulo({ prefill = null, onClearPrefill = null, presupuestosTod
         factura={factura}
         cliente={clientes.find((c) => c.id === factura.clienteId)}
         proyectos={proyectos}
+        presupuestos={presupuestosTodos}
         onBack={() => setView("list")}
         onEdit={() => { setEditId(factura.id); setView("form"); }}
         onDelete={() => onDelete(factura.id)}
@@ -33695,7 +34040,8 @@ function FacturasModulo({ prefill = null, onClearPrefill = null, presupuestosTod
 
       {onJuntarProformas && <JuntarProformas facturas={facturas} clientes={clientes} onJuntar={onJuntarProformas} />}
       <RetencionesFacturas facturas={facturas} clientes={clientes} proyectos={proyectos} onUpsert={onUpsert} />
-      {onEmitirPendiente && <PendientesFacturar proyectos={proyectos} facturas={facturas} clientes={clientes} onEmitir={onEmitirPendiente} onDescartar={onDescartarPendiente} />}
+      {onPagarComision && <ComisionesPorPagar presupuestos={presupuestosTodos} facturas={facturas} clientes={clientes} onPagar={onPagarComision} />}
+      {onEmitirPendiente && <PendientesFacturar proyectos={proyectos} facturas={facturas} clientes={clientes} presupuestos={presupuestosTodos} onEmitir={onEmitirPendiente} onDescartar={onDescartarPendiente} />}
       {clientes.length === 0 && (
         <div className="px-4 py-3 rounded-md bg-amber-50 border border-amber-300 text-amber-800 text-sm font-semibold mb-3">
           ⚠ No puedes crear una factura todavía: primero da de alta al menos un cliente en la pestaña Clientes.
@@ -34065,6 +34411,7 @@ function FacturaForm({ onPrefillUsado = null, initial, clientes, proyectos, next
           <Field label="Tipo"><Select value={tipo} onChange={(e) => setTipo(e.target.value)}>{TIPO_FACTURA.map((t) => <option key={t}>{t}</option>)}</Select></Field>
           <Field label="Fecha"><TextInput type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} /></Field>
         </div>
+        <AvisoFacturarA datos={(() => { for (const pid of proyectosIds) { const d = facturarADe(proyectos.find((x) => x.id === pid), presupuestosTodos); if (d) return d; } return initial ? facturarADe(initial, presupuestosTodos) : null; })()} />
         {(() => { const cl = clientes.find((c) => c.id === clienteId); return cl && (!cl.cif || !(cl.direccionFiscal || cl.direccion)) ? <div className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-300 rounded px-3 py-2">⚠ A este cliente le falta {[!cl.cif ? "el CIF/NIF" : "", !(cl.direccionFiscal || cl.direccion) ? "la dirección" : ""].filter(Boolean).join(" y ")}: en la factura saldrá en blanco. Ponlo en Clientes → Editar.</div> : null; })()}
 
         <div>
@@ -34135,7 +34482,7 @@ function FacturaForm({ onPrefillUsado = null, initial, clientes, proyectos, next
   );
 }
 
-function FacturaDetail({ factura, cliente, proyectos, onBack, onEdit, onDelete, onAddPago, onRemovePago, isAdmin }) {
+function FacturaDetail({ factura, cliente, proyectos, presupuestos = [], onBack, onEdit, onDelete, onAddPago, onRemovePago, isAdmin }) {
   const trabajos = proyectos.filter((p) => (factura.proyectosIds || []).includes(p.id));
   const pagos = factura.pagos || [];
   const totalPagado = pagos.reduce((s, p) => s + (parseFloat(p.importe) || 0), 0);
@@ -34176,6 +34523,7 @@ function FacturaDetail({ factura, cliente, proyectos, onBack, onEdit, onDelete, 
           </div>
           <h1 className="font-display text-2xl font-extrabold text-slate-900 mt-0.5">{cliente?.nombre || "Cliente no encontrado"}</h1>
           <p className="text-sm text-slate-500 mt-1">{cliente?.cif} · {fmtDate(factura.fecha)}</p>
+          <AvisoFacturarA datos={facturarADe(factura, presupuestos)} className="mt-2" />
         </div>
         <div className="flex gap-2 shrink-0">
           <button onClick={() => exportarFacturaDetalleExcel(factura, cliente, trabajos)} className="flex items-center gap-1.5 text-sm font-semibold text-slate-600 border border-slate-300 px-3.5 py-2 rounded-md hover:bg-slate-50"><FileSpreadsheet size={14} /> Exportar a Excel</button>
@@ -40674,6 +41022,21 @@ function PresupuestoForm({ initial, clientes, presupuestosExistentes, nextNumero
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [f.clienteNombre, clientes]);
 
+  // Presupuesto NUEVO: al elegir el cliente se pone el IVA que se le repercute (21, 10 o 0). Una vez por cliente: no pisa lo que cambies a mano.
+  const ivaClienteAplicado = useRef("");
+  useEffect(() => {
+    if (initial) return;
+    const nombre = String(f.clienteNombre || "").trim().toLowerCase();
+    if (!nombre || ivaClienteAplicado.current === nombre) return;
+    const c = (clientes || []).find((x) => String(x.nombre || "").trim().toLowerCase() === nombre);
+    if (!c) return;
+    ivaClienteAplicado.current = nombre;
+    const iva = parseFloat(c.ivaPct);
+    if (isNaN(iva)) return;
+    setF((prev) => ({ ...prev, masIva: iva > 0, ivaPct: iva > 0 ? iva : (prev.ivaPct || 21) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [f.clienteNombre, clientes]);
+
   const crearClienteAhora = () => {
     if (!limiteCreditoRapido || parseFloat(limiteCreditoRapido) <= 0) {
       setErrorClienteRapido("Pon un límite de crédito mayor que 0 para poder darlo de alta.");
@@ -40720,7 +41083,8 @@ function PresupuestoForm({ initial, clientes, presupuestosExistentes, nextNumero
     if (f.estado === "Aceptado" || f.estado === "Rechazado") {
       extra.proximaLlamadaFecha = "";
     }
-    onSave({ ...f, ...extra, importe: parseFloat(f.importe) || 0 });
+    const { _factAbierta, ...fLimpio } = f;
+    onSave({ ...fLimpio, ...extra, importe: parseFloat(f.importe) || 0 });
   };
 
   return (
@@ -40872,6 +41236,39 @@ function PresupuestoForm({ initial, clientes, presupuestosExistentes, nextNumero
             </Select>
             <p className="text-xs text-slate-400 mt-1">Si la obra tiene marcado "Contrato ya firmado con constructora", este presupuesto se manda a firmar al responsable interno, no al cliente.</p>
           </Field>
+        </div>
+
+        <div className="border border-slate-200 rounded-lg">
+          <button type="button" onClick={() => setF((prev) => ({ ...prev, _factAbierta: !prev._factAbierta }))} className="w-full flex items-center gap-2 px-4 py-2.5 text-sm font-bold text-slate-700 text-left">
+            💶 Facturación y comisión
+            {(f.facturaAOtro || parseFloat(f.comisionPct) > 0) && <span className="text-xs font-semibold text-[#2E8B57]">{f.facturaAOtro ? `· factura a ${f.factNombre || "otra persona"}` : ""} {parseFloat(f.comisionPct) > 0 ? `· comisión ${f.comisionPct} %` : ""}</span>}
+            <span className="ml-auto text-xs font-semibold text-slate-500">{f._factAbierta || f.facturaAOtro || parseFloat(f.comisionPct) > 0 ? "▲" : "▼"}</span>
+          </button>
+          {(f._factAbierta || f.facturaAOtro || parseFloat(f.comisionPct) > 0) && (
+            <div className="px-4 pb-4 space-y-4 border-t border-slate-100 pt-3">
+              <div>
+                <label className="flex items-center gap-2 text-sm font-semibold text-slate-700"><input type="checkbox" checked={!!f.facturaAOtro} onChange={set("facturaAOtro")} /> La factura va a otra persona (p. ej. el cliente es el albañil y paga el cliente final)</label>
+                {f.facturaAOtro && (
+                  <div className="grid grid-cols-2 gap-3 mt-3">
+                    <Field label="Nombre / razón social"><TextInput value={f.factNombre || ""} onChange={set("factNombre")} /></Field>
+                    <Field label="NIF / CIF"><TextInput value={f.factNif || ""} onChange={set("factNif")} /></Field>
+                    <Field label="Dirección de facturación"><TextInput value={f.factDireccion || ""} onChange={set("factDireccion")} /></Field>
+                    <Field label="Email"><TextInput type="email" value={f.factEmail || ""} onChange={set("factEmail")} /></Field>
+                    <Field label="Teléfono"><TextInput value={f.factTelefono || ""} onChange={set("factTelefono")} /></Field>
+                  </div>
+                )}
+              </div>
+              <div>
+                <div className="text-xs font-semibold uppercase text-slate-500 mb-1">Comisión para {f.clienteNombre || "el cliente"}</div>
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <TextInput type="number" step="0.1" value={f.comisionPct || ""} onChange={set("comisionPct")} placeholder="0" />
+                  <span className="font-semibold text-slate-600">% sobre el importe sin IVA</span>
+                  {parseFloat(f.comisionPct) > 0 && parseFloat(f.importe) > 0 && <span className="text-[#2E8B57] font-semibold">= {money(Math.round(parseFloat(f.importe) * parseFloat(f.comisionPct)) / 100)}</span>}
+                </div>
+                <TextInput value={f.comisionNota || ""} onChange={set("comisionNota")} placeholder="Nota (opcional): cuándo se paga, a quién, cómo..." />
+              </div>
+            </div>
+          )}
         </div>
 
         <Field label="Referencia (nombre corto de la obra: es el nombre que tendrá el proyecto)">
@@ -41695,6 +42092,8 @@ function PresupuestoDetail({ ingresosPresu = [], puedeEliminar, onRecrearProyect
           <InfoRow icon={<Phone size={14} />} label="Teléfono" value={presupuesto.telefono || "—"} />
           <InfoRow icon={<Mail size={14} />} label="Email" value={presupuesto.email || "—"} />
           <InfoRow icon={<MapPin size={14} />} label="Zona" value={presupuesto.zona || "—"} />
+          {presupuesto.facturaAOtro ? <InfoRow icon={<Euro size={14} />} label="💶 Se factura a" value={[presupuesto.factNombre, presupuesto.factNif, presupuesto.factDireccion, presupuesto.factEmail, presupuesto.factTelefono].filter(Boolean).join(" · ") || "Otra persona (sin datos todavía)"} /> : null}
+          {parseFloat(presupuesto.comisionPct) > 0 ? <InfoRow icon={<Euro size={14} />} label={`Comisión (${presupuesto.clienteNombre || "cliente"})`} value={`${presupuesto.comisionPct} %${parseFloat(presupuesto.importe) > 0 ? ` = ${money(Math.round(parseFloat(presupuesto.importe) * parseFloat(presupuesto.comisionPct)) / 100)}` : ""}${presupuesto.comisionNota ? ` · ${presupuesto.comisionNota}` : ""}`} /> : null}
           {presupuesto.ubicacionMaps ? <InfoRow icon={<MapPin size={14} />} label="📍 Ubicación" value={<a href={urlMapsDe(presupuesto.ubicacionMaps)} target="_blank" rel="noreferrer" className="text-sky-700 underline font-semibold">Ver en Google Maps</a>} /> : null}
           {presupuesto.referencia ? <InfoRow icon={<FileText size={14} />} label="Referencia" value={presupuesto.referencia} /> : null}
           <InfoRow icon={<FileText size={14} />} label="Descripción / Obra" value={presupuesto.descripcion || "—"} />
@@ -65874,13 +66273,13 @@ function UsuarioForm({ initial, onCancel, onSave, onEnviarCambioPassword, usuari
           <Field label="Apellidos"><TextInput value={f.apellidos} onChange={set("apellidos")} /></Field>
         </div>
         <div className="grid grid-cols-2 gap-4">
-          <Field label="Email" required><TextInput type="email" value={f.email} onChange={set("email")} required disabled={!!initial} /></Field>
+          <Field label="Email" required><TextInput type="email" value={f.email} onChange={set("email")} required />{initial && String(f.email || "").trim().toLowerCase() !== String(initial.email || "").trim().toLowerCase() && <p className="text-xs text-amber-700 mt-1">Es también el correo de acceso: al guardar se cambia y se le envía un correo para que ponga su contraseña. Mientras no lo haga, no podrá entrar.</p>}</Field>
           <Field label="Teléfono"><TextInput value={f.telefono} onChange={set("telefono")} /></Field>
         </div>
         <div className="grid grid-cols-2 gap-4">
           {initial ? (
             <Field label="Contraseña">
-              <button type="button" onClick={() => onEnviarCambioPassword && onEnviarCambioPassword(f.email)} className="w-full text-sm font-semibold px-3 py-2 rounded-md border border-slate-300 text-slate-700 hover:bg-slate-50">Enviarle un correo para cambiarla</button>
+              <button type="button" onClick={() => onEnviarCambioPassword && onEnviarCambioPassword(initial.email)} className="w-full text-sm font-semibold px-3 py-2 rounded-md border border-slate-300 text-slate-700 hover:bg-slate-50">Enviarle un correo para cambiarla</button>
             </Field>
           ) : (
             <Field label="Contraseña (mín. 6 caracteres)" required><TextInput type="password" value={f.password} onChange={set("password")} required /></Field>

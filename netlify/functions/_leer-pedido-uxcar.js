@@ -2,17 +2,14 @@
 // («7.303-1») y su expediente («794»). El presupuesto es la clave que une los PDF de compactos con el Excel
 // de vidrios del mismo pedido.
 import * as XLSX from "xlsx";
+import { extractText, getDocumentProxy } from "unpdf";
 
 export async function textoDe(nombre, buffer) {
   const n = String(nombre || "").toLowerCase();
   if (n.endsWith(".pdf")) {
-    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
-    const doc = await pdfjs.getDocument({ data: new Uint8Array(buffer), useSystemFonts: true, isEvalSupported: false }).promise;
-    let t = "";
-    for (let i = 1; i <= Math.min(2, doc.numPages); i++) {
-      const tc = await (await doc.getPage(i)).getTextContent();
-      t += " " + tc.items.map((x) => x.str).join(" ");
-    }
+    const pdf = await getDocumentProxy(new Uint8Array(buffer));
+    const { text } = await extractText(pdf, { mergePages: false });
+    const t = " " + (Array.isArray(text) ? text.slice(0, 2).join(" ") : String(text));
     return t.replace(/\s+/g, " ");
   }
   if (n.endsWith(".xls") || n.endsWith(".xlsx")) {
