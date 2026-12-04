@@ -659,11 +659,46 @@ const pendientesDeFacturar = (proyectos, facturas) => (proyectos || []).filter((
   return (parseFloat(p.importePresupuesto) || 0) - facturadoProyecto(p, facturas) > 0.005;
 });
 
+// COBROS DE «ENTRADA DE DINERO» QUE CUENTAN EN LAS FACTURAS: el dinero entra a la OBRA; cada factura viva de esa obra
+// (por fecha, la más antigua primero) se queda con lo que necesita hasta cubrir su importe CON IVA. Lo calcula App (repartirCobrosFacturas).
+const COBROS_FACTURA = { porFactura: {} };
+const repartirCobrosFacturas = (facturas, ingresos, proyectos, presupuestos) => {
+  const out = {};
+  const usados = new Set(toArray(facturas).flatMap((f) => toArray(f && f.pagos).map((p) => p && p.ingresoId)).filter(Boolean));
+  const obraDePre = {}; toArray(presupuestos).forEach((x) => { if (x && x.proyectoCreadoId) obraDePre[x.id] = x.proyectoCreadoId; });
+  const pool = {}, lista = {};
+  toArray(ingresos).forEach((i) => {
+    if (!i || usados.has(i.id)) return;
+    const pid = i.proyectoId || (i.presupuestoId && obraDePre[i.presupuestoId]); const imp = parseFloat(i.importe) || 0;
+    if (!pid || imp <= 0) return;
+    pool[pid] = (pool[pid] || 0) + imp; (lista[pid] = lista[pid] || []).push(i);
+  });
+  const vivas = toArray(facturas).filter((f) => f && !f.anulada && !(f.tipo === "Proforma" && f.convertidaFacturaId))
+    .sort((a, b) => String(a.fecha || "").localeCompare(String(b.fecha || "")) || String(a.numero || "").localeCompare(String(b.numero || ""), "es", { numeric: true }));
+  vivas.forEach((f) => {
+    const pids = toArray(f.proyectosIds).filter(Boolean);
+    const obra = toArray(proyectos).find((p) => p && p.id === pids[0]);
+    const iva = f.ivaPct !== undefined && f.ivaPct !== null && f.ivaPct !== "" ? parseFloat(f.ivaPct) || 0 : ivaObraPct(obra, presupuestos);
+    const aCobrar = f.aPagar != null ? (parseFloat(f.aPagar) || 0) : f.totalConIva != null ? (parseFloat(f.totalConIva) || 0) : Math.round((parseFloat(f.total) || 0) * (1 + iva / 100) * 100) / 100;
+    const manual = toArray(f.pagos).reduce((t, p) => t + (parseFloat(p && p.importe) || 0), 0);
+    let falta = Math.max(0, aCobrar - manual), auto = 0; const cobros = [];
+    pids.forEach((pid) => { const t = Math.min(pool[pid] || 0, falta - auto); if (t > 0.004) { pool[pid] -= t; auto += t; cobros.push(...toArray(lista[pid])); } });
+    out[f.id] = { aCobrar, auto: Math.round(auto * 100) / 100, cobros };
+  });
+  // la proforma ya pasada a una factura enseña el estado de esa factura
+  toArray(facturas).forEach((f) => { if (f && f.tipo === "Proforma" && f.convertidaFacturaId) { const d = toArray(facturas).find((x) => x && x.id === f.convertidaFacturaId); if (d) out[f.id] = { sigue: d }; } });
+  return out;
+};
 const estadoFacturaCalc = (factura) => {
-  const total = factura.aPagar != null ? (parseFloat(factura.aPagar) || 0) : (parseFloat(factura.total) || 0);
-  const pagado = (factura.pagos || []).reduce((s, p) => s + (parseFloat(p.importe) || 0), 0);
-  if (pagado <= 0) return "Pendiente";
-  if (pagado < total) return "Parcial";
+  const totalViejo = factura.aPagar != null ? (parseFloat(factura.aPagar) || 0) : (parseFloat(factura.total) || 0);
+  const manual = (factura.pagos || []).reduce((s, p) => s + (parseFloat(p.importe) || 0), 0);
+  const c = COBROS_FACTURA.porFactura[factura.id];
+  if (c && c.sigue && c.sigue.id !== factura.id) return estadoFacturaCalc(c.sigue);
+  if (manual >= totalViejo - 0.01 && manual > 0) return "Pagada"; // como siempre: pagos apuntados en la factura
+  const pagado = manual + (c ? c.auto : 0);
+  const total = c ? c.aCobrar : totalViejo;
+  if (pagado <= 0.004) return "Pendiente";
+  if (pagado < total - 0.01) return "Parcial";
   return "Pagada";
 };
 
@@ -975,6 +1010,8 @@ export default function App() {
   const [facturas, setFacturas] = useState([]);
   const [presupuestos, setPresupuestos] = useState([]);
   const [ingresos, setIngresos] = useState([]);
+  // el dinero de «Entrada de dinero» de cada obra cuenta como cobrado en sus facturas (estado Pendiente / Parcial / Pagada)
+  COBROS_FACTURA.porFactura = useMemo(() => repartirCobrosFacturas(facturas, ingresos, proyectos, presupuestos), [facturas, ingresos, proyectos, presupuestos]);
   const [solicitudesPedido, setSolicitudesPedido] = useState([]);
   const [instalaciones, setInstalaciones] = useState([]);
   const [mediciones, setMediciones] = useState([]);
@@ -34522,8 +34559,9 @@ function FacturaDetail({ factura, cliente, proyectos, presupuestos = [], onBack,
   const trabajos = proyectos.filter((p) => (factura.proyectosIds || []).includes(p.id));
   const pagos = factura.pagos || [];
   const totalPagado = pagos.reduce((s, p) => s + (parseFloat(p.importe) || 0), 0);
-  const totalCobrar = factura.aPagar != null ? (parseFloat(factura.aPagar) || 0) : (parseFloat(factura.total) || 0); // con el formato nuevo: lo de «A PAGAR»
-  const saldo = totalCobrar - totalPagado;
+  const cobAuto = (COBROS_FACTURA.porFactura[factura.id] && !COBROS_FACTURA.porFactura[factura.id].sigue) ? COBROS_FACTURA.porFactura[factura.id] : null; // lo cobrado en «Entrada de dinero» de sus obras
+  const totalCobrar = cobAuto ? cobAuto.aCobrar : factura.aPagar != null ? (parseFloat(factura.aPagar) || 0) : (parseFloat(factura.total) || 0); // con IVA
+  const saldo = Math.round((totalCobrar - totalPagado - (cobAuto ? cobAuto.auto : 0)) * 100) / 100;
   const estado = estadoFacturaCalc(factura);
 
   const exportarFacturaDetalleExcel = (fac, cli, trabajosLista) => {
@@ -34572,8 +34610,8 @@ function FacturaDetail({ factura, cliente, proyectos, presupuestos = [], onBack,
       </div>
 
       <div className="grid grid-cols-4 gap-3 my-6">
-        <Kpi label={factura.aPagar != null ? "A pagar" : "Total factura"} value={money(totalCobrar)} />
-        <Kpi label="Total pagado" value={money(totalPagado)} tone="good" />
+        <Kpi label={factura.aPagar != null ? "A pagar" : "Total con IVA"} value={money(totalCobrar)} />
+        <Kpi label="Total pagado" value={money(totalPagado + (cobAuto ? cobAuto.auto : 0))} tone="good" />
         <Kpi label="Saldo pendiente" value={money(Math.max(saldo, 0))} tone={saldo > 0 ? "bad" : "neutral"} />
         <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-col justify-center">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 mb-1">Estado</div>
@@ -34613,35 +34651,16 @@ function FacturaDetail({ factura, cliente, proyectos, presupuestos = [], onBack,
       {/* FACTURA YA HECHA FUERA DEL CRM: adjuntar su PDF */}
       {onActualizar && <FacturaAdjuntos factura={factura} onActualizar={onActualizar} />}
 
-      {/* COBROS DE «ENTRADA DE DINERO» de esta obra o cliente que aún no están en ninguna factura: añadirlos como pagos */}
-      {(() => {
-        const usados = new Set(toArray(facturasTodas).flatMap((f) => toArray(f && f.pagos).map((p) => p && p.ingresoId)).filter(Boolean));
-        const pids = new Set(toArray(factura.proyectosIds));
-        const nomCli = String((cliente && cliente.nombre) || "").trim().toLowerCase();
-        const deObra = (i) => (i.proyectoId && pids.has(i.proyectoId)) || (factura.presupuestoId && i.presupuestoId === factura.presupuestoId);
-        const delCli = (i) => nomCli && String(i.clienteNombre || "").trim().toLowerCase() === nomCli;
-        const cands = toArray(ingresos).filter((i) => i && !usados.has(i.id) && (parseFloat(i.importe) || 0) > 0 && (deObra(i) || delCli(i)))
-          .sort((a, b) => (deObra(b) ? 1 : 0) - (deObra(a) ? 1 : 0) || String(a.fecha || "").localeCompare(String(b.fecha || "")));
-        if (!cands.length) return null;
-        const nomObra = (i) => { const p = proyectos.find((x) => x.id === i.proyectoId); return p ? `#${p.numero} ${p.nombre}` : i.presupuestoId ? "presupuesto" : "sin obra"; };
-        return (
-          <div className="mb-4 rounded-lg border-2 border-emerald-300 bg-emerald-50 p-3">
-            <div className="font-bold text-emerald-900 text-sm mb-1">💶 Cobros de «Entrada de dinero» sin factura ({cands.length})</div>
-            <p className="text-xs text-emerald-800 mb-2">Primero los de las obras de esta factura; luego otros de este cliente. Pulsa «Añadir» y pasa a ser un pago de esta factura.</p>
-            <div className="divide-y divide-emerald-100 bg-white rounded border border-emerald-200">
-              {cands.map((i) => (
-                <div key={i.id} className="flex flex-wrap items-center gap-2 px-2 py-1.5 text-sm">
-                  <span className="w-20 text-xs text-slate-500">{fmtDate(i.fecha)}</span>
-                  <span className="font-semibold w-24 text-right">{money(i.importe)}</span>
-                  <span className="text-xs text-slate-600">{i.formaPago || ""}</span>
-                  <span className={`flex-1 min-w-[120px] text-xs truncate ${deObra(i) ? "text-emerald-800 font-semibold" : "text-slate-500"}`}>{i.concepto ? `${i.concepto} · ` : ""}{nomObra(i)}{!deObra(i) ? " (otra obra del cliente)" : ""}</span>
-                  <button type="button" onClick={() => { if (!deObra(i) && !window.confirm(`Este cobro es de otra obra del cliente (${nomObra(i)}). ¿Añadirlo igualmente a la factura ${factura.numero}?`)) return; onAddPago({ id: uid(), fecha: i.fecha || new Date().toISOString().slice(0, 10), importe: parseFloat(i.importe) || 0, formaPago: i.formaPago || "Transferencia", ingresoId: i.id, deEntrada: true }); }} style={{ backgroundColor: "#2E8B57", color: "#ffffff" }} className="text-xs font-semibold px-3 py-1 rounded-md">+ Añadir como pago</button>
-                </div>
-              ))}
-            </div>
+      {/* LO COBRADO EN «ENTRADA DE DINERO» de las obras de esta factura: cuenta solo, sin apuntarlo otra vez */}
+      {cobAuto && cobAuto.auto > 0 && (
+        <div className="mb-4 rounded-lg border-2 border-emerald-300 bg-emerald-50 p-3">
+          <div className="font-bold text-emerald-900 text-sm">💶 Cobrado en «Entrada de dinero» de sus obras: {money(cobAuto.auto)}</div>
+          <p className="text-xs text-emerald-800 mb-1">Cuenta solo como pagado en esta factura. Si la obra tiene varias facturas, se reparte empezando por la más antigua.</p>
+          <div className="text-xs text-slate-700 space-y-0.5">
+            {cobAuto.cobros.map((i) => <div key={i.id}>{fmtDate(i.fecha)} · <b>{money(i.importe)}</b> · {i.formaPago || ""}{i.concepto ? ` · ${i.concepto}` : ""}</div>)}
           </div>
-        );
-      })()}
+        </div>
+      )}
 
       <h2 className="font-display font-bold text-slate-800 mb-2 flex items-center gap-2"><Wallet size={16} className="text-[#2E8B57]" /> Histórico de pagos</h2>
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden mb-4">
