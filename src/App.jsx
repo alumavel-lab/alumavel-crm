@@ -4075,6 +4075,21 @@ export default function App() {
     showToast(`Factura ${numero} emitida con ${lista.length} proforma${lista.length === 1 ? "" : "s"} · ${money(total)}`);
   };
 
+  // VINCULAR PROFORMAS A UNA FACTURA YA HECHA: dejan de estar «pendientes de juntar» y quedan apuntadas en esa factura.
+  // No cambia el importe de la factura (ya está emitida): solo une las obras y las proformas.
+  const vincularProformasAFactura = (ids, facturaId) => {
+    const fac = facturas.find((f) => f.id === facturaId);
+    const lista = facturas.filter((f) => ids.includes(f.id) && proformaViva(f));
+    if (!fac || !lista.length) return;
+    const proyectos = [...new Set([...toArray(fac.proyectosIds), ...lista.flatMap((f) => toArray(f.proyectosIds))].filter(Boolean))];
+    saveFacturas(facturas.map((f) => {
+      if (f.id === fac.id) return { ...f, proyectosIds: proyectos, proformasIds: [...new Set([...toArray(f.proformasIds), ...lista.map((x) => x.id)])] };
+      if (lista.some((x) => x.id === f.id)) return { ...f, convertidaFacturaId: fac.id, convertidaNumero: fac.numero, vinculadaAMano: true };
+      return f;
+    }));
+    showToast(`${lista.length} proforma${lista.length === 1 ? "" : "s"} vinculada${lista.length === 1 ? "" : "s"} a la factura ${fac.numero}`);
+  };
+
   // Presupuesto → factura proforma (serie PF-). Queda en Facturas como proforma viva y
   // luego se puede pasar a definitiva o juntar con otras del mismo cliente.
   const pasarPresupuestoAProforma = (pre, { clienteId, fecha, total, observaciones }) => {
@@ -7743,6 +7758,7 @@ export default function App() {
             onPagarComision={pagarComision}
             onDescartarPendiente={descartarFacturacion}
             onJuntarProformas={juntarProformas}
+            onVincularProformas={vincularProformasAFactura}
           />
         )}
         {modulo === "presupuestos" && isAdmin && <RestaurarDesdeCopia clave="presupuestos" nombre="presupuestos" actual={presupuestos} proyectos={proyectos} clientes={clientes} onRestaurar={(faltan) => savePresupuestos([...presupuestos, ...faltan])} />}
@@ -33779,7 +33795,7 @@ function ArticuloDetail({ articulo, proveedor, materiales, onBack, onEdit, onDel
 // y se emite con un botón. El importe se puede tocar antes por si hay extras o cambios.
 // Proformas de las obras entregadas, por cliente: a final de mes se marcan y se juntan en
 // una sola factura (una por cliente).
-function JuntarProformas({ facturas, clientes, onJuntar }) {
+function JuntarProformas({ facturas, clientes, onJuntar, onVincular = null }) {
   const vivas = facturas.filter((f) => f.tipo === "Proforma" && !f.convertidaFacturaId && !f.anulada);
   const [sel, setSel] = useState({});
   const [fechaFac, setFechaFac] = useState(() => new Date().toISOString().slice(0, 10));
@@ -33829,6 +33845,22 @@ function JuntarProformas({ facturas, clientes, onJuntar }) {
               <button type="button" onClick={() => { if (confirm(`¿Crear una factura a ${cl ? cl.nombre : "este cliente"} con ${marcadas.length} proforma(s) por ${money(total)} (sin IVA)?`)) { onJuntar(marcadas.map((f) => f.id), fechaFac); setSel({}); } }}
                 style={{ backgroundColor: "#2E8B57", color: "#ffffff" }} className="mt-2 text-sm font-semibold px-4 py-2 rounded-md">Crear factura con {marcadas.length} proforma{marcadas.length === 1 ? "" : "s"} · {money(total)}</button>
             )}
+            {marcadas.length > 0 && onVincular && (() => {
+              // o VINCULARLAS A UNA FACTURA YA HECHA (primero las de este cliente, las más nuevas arriba)
+              const defs = facturas.filter((f) => f.tipo !== "Proforma" && !f.anulada && !String(f.numero || "").startsWith("PF-"));
+              const porFecha = (a, b) => String(b.fecha || "").localeCompare(String(a.fecha || ""));
+              const orden = [...defs.filter((f) => f.clienteId === cid).sort(porFecha), ...defs.filter((f) => f.clienteId !== cid).sort(porFecha)].slice(0, 300);
+              const nomCli = (id) => (clientes.find((c) => c.id === id) || {}).nombre || "sin cliente";
+              return (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+                  <span className="font-semibold text-slate-700">o vincular a una factura ya hecha:</span>
+                  <select value="" onChange={(e) => { const fac = defs.find((f) => f.id === e.target.value); if (!fac) return; const otroCli = fac.clienteId !== cid; if (window.confirm(`¿Vincular ${marcadas.length} proforma(s) (${money(total)}) a la factura ${fac.numero} de ${nomCli(fac.clienteId)} (${money(fac.total)})?${otroCli ? "\n\n⚠ Esa factura es de OTRO cliente." : ""}\n\nLas proformas dejan de estar pendientes. El importe de la factura no cambia.`)) { onVincular(marcadas.map((f) => f.id), fac.id); setSel({}); } }} className="border border-slate-300 rounded-md px-2 py-1.5 bg-white max-w-full">
+                    <option value="">Elegir factura…</option>
+                    {orden.map((f) => <option key={f.id} value={f.id}>{f.clienteId === cid ? "" : "⚠ otro cliente · "}Nº {f.numero} · {fmtDate(f.fecha)} · {money(f.total)} · {nomCli(f.clienteId)}</option>)}
+                  </select>
+                </div>
+              );
+            })()}
           </div>
         );
       })}
@@ -33972,7 +34004,7 @@ function PendientesFacturar({ proyectos, facturas, clientes, presupuestos = [], 
   );
 }
 
-function FacturasModulo({ prefill = null, onClearPrefill = null, presupuestosTodos = [], facturas, clientes, proyectos, view, setView, editId, setEditId, detailId, setDetailId, onUpsert, onDelete, onAddPago, onRemovePago, nextNumero, isAdmin, onEmitirPendiente, onDescartarPendiente, onJuntarProformas, onPagarComision }) {
+function FacturasModulo({ prefill = null, onClearPrefill = null, presupuestosTodos = [], facturas, clientes, proyectos, view, setView, editId, setEditId, detailId, setDetailId, onUpsert, onDelete, onAddPago, onRemovePago, nextNumero, isAdmin, onEmitirPendiente, onDescartarPendiente, onJuntarProformas, onPagarComision, onVincularProformas = null }) {
   const [q, setQ] = useState("");
   const [tipo, setTipo] = useState("");
   const [estado, setEstado] = useState("");
@@ -34038,7 +34070,7 @@ function FacturasModulo({ prefill = null, onClearPrefill = null, presupuestosTod
         subtitle={`${facturas.length} factura${facturas.length === 1 ? "" : "s"} emitida${facturas.length === 1 ? "" : "s"}`}
       />
 
-      {onJuntarProformas && <JuntarProformas facturas={facturas} clientes={clientes} onJuntar={onJuntarProformas} />}
+      {onJuntarProformas && <JuntarProformas facturas={facturas} clientes={clientes} onJuntar={onJuntarProformas} onVincular={onVincularProformas} />}
       <RetencionesFacturas facturas={facturas} clientes={clientes} proyectos={proyectos} onUpsert={onUpsert} />
       {onPagarComision && <ComisionesPorPagar presupuestos={presupuestosTodos} facturas={facturas} clientes={clientes} onPagar={onPagarComision} />}
       {onEmitirPendiente && <PendientesFacturar proyectos={proyectos} facturas={facturas} clientes={clientes} presupuestos={presupuestosTodos} onEmitir={onEmitirPendiente} onDescartar={onDescartarPendiente} />}
