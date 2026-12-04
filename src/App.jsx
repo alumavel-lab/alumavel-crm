@@ -7759,6 +7759,7 @@ export default function App() {
             onDescartarPendiente={descartarFacturacion}
             onJuntarProformas={juntarProformas}
             onVincularProformas={vincularProformasAFactura}
+            ingresosTodos={ingresos}
           />
         )}
         {modulo === "presupuestos" && isAdmin && <RestaurarDesdeCopia clave="presupuestos" nombre="presupuestos" actual={presupuestos} proyectos={proyectos} clientes={clientes} onRestaurar={(faltan) => savePresupuestos([...presupuestos, ...faltan])} />}
@@ -34004,7 +34005,7 @@ function PendientesFacturar({ proyectos, facturas, clientes, presupuestos = [], 
   );
 }
 
-function FacturasModulo({ prefill = null, onClearPrefill = null, presupuestosTodos = [], facturas, clientes, proyectos, view, setView, editId, setEditId, detailId, setDetailId, onUpsert, onDelete, onAddPago, onRemovePago, nextNumero, isAdmin, onEmitirPendiente, onDescartarPendiente, onJuntarProformas, onPagarComision, onVincularProformas = null }) {
+function FacturasModulo({ prefill = null, onClearPrefill = null, presupuestosTodos = [], facturas, clientes, proyectos, view, setView, editId, setEditId, detailId, setDetailId, onUpsert, onDelete, onAddPago, onRemovePago, nextNumero, isAdmin, onEmitirPendiente, onDescartarPendiente, onJuntarProformas, onPagarComision, onVincularProformas = null, ingresosTodos = [] }) {
   const [q, setQ] = useState("");
   const [tipo, setTipo] = useState("");
   const [estado, setEstado] = useState("");
@@ -34053,6 +34054,9 @@ function FacturasModulo({ prefill = null, onClearPrefill = null, presupuestosTod
         isAdmin={isAdmin}
         onAddPago={(pago) => onAddPago(factura.id, pago)}
         onRemovePago={(pagoId) => onRemovePago(factura.id, pagoId)}
+        ingresos={ingresosTodos}
+        facturasTodas={facturas}
+        onActualizar={(patch) => onUpsert({ ...factura, ...patch })}
       />
     );
   }
@@ -34514,7 +34518,7 @@ function FacturaForm({ onPrefillUsado = null, initial, clientes, proyectos, next
   );
 }
 
-function FacturaDetail({ factura, cliente, proyectos, presupuestos = [], onBack, onEdit, onDelete, onAddPago, onRemovePago, isAdmin }) {
+function FacturaDetail({ factura, cliente, proyectos, presupuestos = [], onBack, onEdit, onDelete, onAddPago, onRemovePago, isAdmin, ingresos = [], facturasTodas = [], onActualizar = null }) {
   const trabajos = proyectos.filter((p) => (factura.proyectosIds || []).includes(p.id));
   const pagos = factura.pagos || [];
   const totalPagado = pagos.reduce((s, p) => s + (parseFloat(p.importe) || 0), 0);
@@ -34606,6 +34610,39 @@ function FacturaDetail({ factura, cliente, proyectos, presupuestos = [], onBack,
         </table>
       </div>
 
+      {/* FACTURA YA HECHA FUERA DEL CRM: adjuntar su PDF */}
+      {onActualizar && <FacturaAdjuntos factura={factura} onActualizar={onActualizar} />}
+
+      {/* COBROS DE «ENTRADA DE DINERO» de esta obra o cliente que aún no están en ninguna factura: añadirlos como pagos */}
+      {(() => {
+        const usados = new Set(toArray(facturasTodas).flatMap((f) => toArray(f && f.pagos).map((p) => p && p.ingresoId)).filter(Boolean));
+        const pids = new Set(toArray(factura.proyectosIds));
+        const nomCli = String((cliente && cliente.nombre) || "").trim().toLowerCase();
+        const deObra = (i) => (i.proyectoId && pids.has(i.proyectoId)) || (factura.presupuestoId && i.presupuestoId === factura.presupuestoId);
+        const delCli = (i) => nomCli && String(i.clienteNombre || "").trim().toLowerCase() === nomCli;
+        const cands = toArray(ingresos).filter((i) => i && !usados.has(i.id) && (parseFloat(i.importe) || 0) > 0 && (deObra(i) || delCli(i)))
+          .sort((a, b) => (deObra(b) ? 1 : 0) - (deObra(a) ? 1 : 0) || String(a.fecha || "").localeCompare(String(b.fecha || "")));
+        if (!cands.length) return null;
+        const nomObra = (i) => { const p = proyectos.find((x) => x.id === i.proyectoId); return p ? `#${p.numero} ${p.nombre}` : i.presupuestoId ? "presupuesto" : "sin obra"; };
+        return (
+          <div className="mb-4 rounded-lg border-2 border-emerald-300 bg-emerald-50 p-3">
+            <div className="font-bold text-emerald-900 text-sm mb-1">💶 Cobros de «Entrada de dinero» sin factura ({cands.length})</div>
+            <p className="text-xs text-emerald-800 mb-2">Primero los de las obras de esta factura; luego otros de este cliente. Pulsa «Añadir» y pasa a ser un pago de esta factura.</p>
+            <div className="divide-y divide-emerald-100 bg-white rounded border border-emerald-200">
+              {cands.map((i) => (
+                <div key={i.id} className="flex flex-wrap items-center gap-2 px-2 py-1.5 text-sm">
+                  <span className="w-20 text-xs text-slate-500">{fmtDate(i.fecha)}</span>
+                  <span className="font-semibold w-24 text-right">{money(i.importe)}</span>
+                  <span className="text-xs text-slate-600">{i.formaPago || ""}</span>
+                  <span className={`flex-1 min-w-[120px] text-xs truncate ${deObra(i) ? "text-emerald-800 font-semibold" : "text-slate-500"}`}>{i.concepto ? `${i.concepto} · ` : ""}{nomObra(i)}{!deObra(i) ? " (otra obra del cliente)" : ""}</span>
+                  <button type="button" onClick={() => { if (!deObra(i) && !window.confirm(`Este cobro es de otra obra del cliente (${nomObra(i)}). ¿Añadirlo igualmente a la factura ${factura.numero}?`)) return; onAddPago({ id: uid(), fecha: i.fecha || new Date().toISOString().slice(0, 10), importe: parseFloat(i.importe) || 0, formaPago: i.formaPago || "Transferencia", ingresoId: i.id, deEntrada: true }); }} style={{ backgroundColor: "#2E8B57", color: "#ffffff" }} className="text-xs font-semibold px-3 py-1 rounded-md">+ Añadir como pago</button>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
+
       <h2 className="font-display font-bold text-slate-800 mb-2 flex items-center gap-2"><Wallet size={16} className="text-[#2E8B57]" /> Histórico de pagos</h2>
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden mb-4">
         {pagos.length === 0 ? (
@@ -34624,7 +34661,7 @@ function FacturaDetail({ factura, cliente, proyectos, presupuestos = [], onBack,
               {pagos.map((p) => (
                 <tr key={p.id} className="border-b border-slate-100 last:border-0">
                   <td className="px-4 py-2.5 text-slate-500">{fmtDate(p.fecha)}</td>
-                  <td className="px-4 py-2.5 text-slate-600">{p.formaPago}</td>
+                  <td className="px-4 py-2.5 text-slate-600">{p.formaPago}{p.ingresoId ? <span className="ml-1 text-[10px] font-semibold text-emerald-700">· de Entrada de dinero</span> : null}</td>
                   <td className="px-4 py-2.5 text-right font-mono-num">{money(p.importe)}</td>
                   <td className="px-4 py-2.5 text-right"><button onClick={() => onRemovePago(p.id)} className="text-slate-300 hover:text-rose-500"><X size={14} /></button></td>
                 </tr>
@@ -34646,6 +34683,39 @@ function FacturaDetail({ factura, cliente, proyectos, presupuestos = [], onBack,
           <button type="submit" style={{ backgroundColor: "#2E8B57", color: "#ffffff", border: "2px solid #256E46" }} className="flex items-center justify-center gap-1 text-sm font-semibold px-3 py-2 rounded-md h-[38px]"><Plus size={15} /> Registrar pago</button>
         </form>
       )}
+    </div>
+  );
+}
+
+// Adjuntar a una factura el PDF de la factura ya hecha (fuera del CRM) u otros papeles suyos
+function FacturaAdjuntos({ factura, onActualizar }) {
+  const [subiendo, setSubiendo] = useState(false); const [err, setErr] = useState("");
+  const inp = useRef(null);
+  const docs = toArray(factura.documentos);
+  const subir = async (files) => {
+    const fs = Array.from(files || []); if (!fs.length) return;
+    setSubiendo(true); setErr("");
+    try {
+      const nuevos = [];
+      for (const f of fs) { const url = await subirArchivoAStorage(f, "facturas-adjuntas"); nuevos.push({ id: uid(), nombre: f.name, url, tipo: f.type || "", subidoEn: Date.now() }); }
+      onActualizar({ documentos: [...docs, ...nuevos] });
+    } catch (e) { setErr("No se pudo subir: " + ((e && e.message) || e)); } finally { setSubiendo(false); if (inp.current) inp.current.value = ""; }
+  };
+  return (
+    <div className="mb-4 rounded-lg border border-slate-200 bg-white p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <b className="text-sm text-slate-800 mr-auto">📎 Factura adjunta / documentos ({docs.length})</b>
+        <input ref={inp} type="file" multiple accept="application/pdf,image/*" className="hidden" onChange={(e) => subir(e.target.files)} />
+        <button type="button" disabled={subiendo} onClick={() => inp.current && inp.current.click()} className="text-sm font-semibold px-3 py-1.5 rounded-md border border-slate-300 hover:bg-slate-50 disabled:opacity-50">{subiendo ? "Subiendo…" : "+ Adjuntar PDF de la factura"}</button>
+      </div>
+      {err && <p className="text-xs text-rose-600 mt-1">{err}</p>}
+      {docs.length > 0 && <div className="mt-2 space-y-1">{docs.map((d) => (
+        <div key={d.id || d.url} className="flex items-center gap-2 text-sm">
+          <a href={d.url} target="_blank" rel="noreferrer" className="flex-1 truncate text-sky-700 underline">{d.nombre || "documento"}</a>
+          <span className="text-xs text-slate-400">{d.subidoEn ? fmtDate(new Date(d.subidoEn).toISOString().slice(0, 10)) : ""}</span>
+          <button type="button" onClick={() => { if (window.confirm(`¿Quitar «${d.nombre}» de esta factura?`)) onActualizar({ documentos: docs.filter((x) => x !== d) }); }} className="text-slate-300 hover:text-rose-500"><X size={14} /></button>
+        </div>
+      ))}</div>}
     </div>
   );
 }
